@@ -27,10 +27,14 @@ Important behavior:
     Single-file mode always processes the selected file.
   - Completed files are written as soon as ready. With --archive-dir, each
     completed source is moved there immediately; unfinished sources remain.
-  - manifest.tsv is a tab-separated summary of outputs, not an OCR transcript.
-    Batch runs write it by default. In single-file mode, use -m/--manifest
-    to opt in. --meta-dir collects the manifest,
-    default log, and default Office OCR report in a separate directory.
+  - manifest.tsv is a tab-separated summary of outputs, not an OCR transcript;
+    off by default in every mode, use -m/--manifest to write it. Columns:
+    filename, type, pages, word_count, snippet, output_file, line_range.
+    output_file/line_range point into the merged file or stdout stream when
+    --concat/--stdout applies to that source; otherwise line_range is '-'.
+    With --stdout, -m prints the manifest to stderr instead of a file (real
+    stdout stays text-only). --meta-dir collects the manifest, default log,
+    and default Office OCR report in a separate directory.
     --log optionally mirrors terminal messages to a log file.
   - Ctrl-C cancels queued PDF pages and terminates OCR workers.
 
@@ -224,36 +228,88 @@ def archive_source(src: Path, archive_dir: Path | None) -> bool:
     return True
 
 
-def write_manifest_file(meta_dir: Path, manifest_rows: list, single_file: bool, manifest_flag: bool) -> None:
-    if manifest_flag or not single_file:
-        manifest_path = meta_dir / "manifest.tsv"
-        with manifest_path.open("w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f, delimiter="\t")
-            w.writerow(["filename", "type", "pages", "word_count", "snippet"])
-            w.writerows(manifest_rows)
-        print(f"\n[manifest] {manifest_path}")
-    else:
-        print("\n[manifest] disabled for single-file mode (use -m to enable)")
+MANIFEST_HEADER = ["filename", "type", "pages", "word_count", "snippet", "output_file", "line_range"]
+
+
+def write_manifest_file(meta_dir: Path, manifest_rows: list, manifest_flag: bool, to_stderr: bool = False) -> None:
+    if not manifest_flag:
+        print("\n[manifest] not written (use -m/--manifest to enable)")
+        return
+    if to_stderr:
+        # --stdout keeps real stdout text-only, so the manifest goes to the
+        # terminal via stderr instead of a manifest.tsv file on disk.
+        w = csv.writer(sys.stderr, delimiter="\t")
+        w.writerow(MANIFEST_HEADER)
+        w.writerows(manifest_rows)
+        return
+    manifest_path = meta_dir / "manifest.tsv"
+    with manifest_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, delimiter="\t")
+        w.writerow(MANIFEST_HEADER)
+        w.writerows(manifest_rows)
+    print(f"\n[manifest] {manifest_path}")
+
+
+def build_merge(concat_entries: dict, ordered_files: list) -> tuple[str, dict]:
+    """Build the '=== filename ===' merged text and, for each source that made
+    it in, the 1-indexed inclusive (start_line, end_line) it occupies there --
+    header line through its last line of content, so a manifest row can point
+    straight at the right slice of the merged output."""
+    chunks = []
+    line_ranges = {}
+    line_no = 1
+    first = True
+    for f in ordered_files:
+        if f not in concat_entries:
+            continue
+        if not first:
+            chunks.append("")  # blank separator line between sections
+            line_no += 1
+        first = False
+        section_lines = [f"=== {f.name} ===", ""] + concat_entries[f].strip().split("\n")
+        start = line_no
+        chunks.extend(section_lines)
+        line_no += len(section_lines)
+        line_ranges[f] = (start, line_no - 1)
+    merged = "\n".join(chunks) + ("\n" if chunks else "")
+    return merged, line_ranges
 
 
 def write_merged_output(concat_target: Path | None, dump_stdout: bool,
-                         concat_entries: dict, ordered_files: list) -> None:
+                         concat_entries: dict, ordered_files: list) -> dict:
     """Merge whatever's in concat_entries, in original input order, either into
     concat_target or (dump_stdout) straight to the real terminal stdout -- which
-    stays the true stdout even after main() redirects sys.stdout to sys.stderr."""
+    stays the true stdout even after main() redirects sys.stdout to sys.stderr.
+    Returns the source -> (start_line, end_line) map for the manifest."""
     if concat_target is None and not dump_stdout:
-        return
-    parts = [
-        f"=== {f.name} ===\n\n{concat_entries[f].strip()}\n"
-        for f in ordered_files if f in concat_entries
-    ]
-    merged = "\n".join(parts) + ("\n" if parts else "")
+        return {}
+    merged, line_ranges = build_merge(concat_entries, ordered_files)
     if dump_stdout:
         sys.__stdout__.write(merged)
-        print(f"[stdout] dumped {len(parts)}/{len(ordered_files)} file(s)", file=sys.stderr)
+        print(f"[stdout] dumped {len(line_ranges)}/{len(ordered_files)} file(s)", file=sys.stderr)
     else:
         concat_target.write_text(merged, encoding="utf-8")
-        print(f"\n[concat] merged {len(parts)}/{len(ordered_files)} file(s) -> {concat_target}")
+        print(f"\n[concat] merged {len(line_ranges)}/{len(ordered_files)} file(s) -> {concat_target}")
+    return line_ranges
+
+
+def assemble_manifest_rows(all_files: list, manifest_entries: dict, line_ranges: dict,
+                            concat_target: Path | None) -> list:
+    """Turn the per-source bookkeeping into manifest.tsv rows, in original input
+    order. output_file/line_range point into the merged file/stream when one of
+    --concat/--stdout applies to this source, otherwise line_range is '-'."""
+    merged_label = concat_target.name if concat_target is not None else "(stdout)"
+    rows = []
+    for f in all_files:
+        if f not in manifest_entries:
+            continue
+        ext, pages, word_count, snippet, label = manifest_entries[f]
+        if f in line_ranges:
+            start, end = line_ranges[f]
+            rows.append([f.name, ext, pages, word_count, snippet, merged_label, f"{start}-{end}"])
+        else:
+            rows.append([f.name, ext, pages, word_count, snippet, label, "-"])
+    return rows
 
 
 def stop_executor(executor, futures):
@@ -604,7 +660,8 @@ def main():
                      help="after processing, move each source file here once its output "
                           "exists -- keeps the input folder clean so future runs only see new files")
     ap.add_argument("-m", "--manifest", action="store_true",
-                     help="write manifest.tsv in single-file mode (batch mode writes it by default)")
+                     help="write manifest.tsv (off by default in every mode); with --stdout, "
+                          "the manifest is printed to stderr instead of written to disk")
     ap.add_argument("--meta-dir", type=Path, default=None,
                      help="directory for manifest, default log, and default Office OCR reports")
     ap.add_argument("--log", nargs="?", const="", metavar="FILE",
@@ -818,9 +875,9 @@ def main():
             print(f"       [skipped] {f.name} ({f.suffix or 'no extension'})",
                   file=sys.stderr)
 
-    manifest_rows = []
+    manifest_entries = {}  # source Path -> (type, pages, word_count, snippet, output_label)
     completed_sources = []  # source Paths whose output is confirmed present
-    concat_entries = {}  # source Path -> extracted text, only populated in --concat mode
+    concat_entries = {}  # source Path -> extracted text, only populated in --concat/--stdout merges
 
     # --- ebook/comic formats: Calibre first, Pandoc fallback ---
     for f in calibre_files:
@@ -830,6 +887,7 @@ def main():
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             method = "existing output"
+            label = out_path.name
         else:
             try:
                 text, method = book_extract(f)
@@ -843,10 +901,7 @@ def main():
                       file=sys.stderr)
             print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_rows.append([
-            f.name, f.suffix.lower(), "-", len(text.split()),
-            text[:300].replace("\n", " "),
-        ])
+        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
         archive_source(f, args.archive_dir)
 
@@ -858,6 +913,7 @@ def main():
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             method = "existing output"
+            label = out_path.name
         else:
             try:
                 text = libreoffice_extract(f)
@@ -869,10 +925,7 @@ def main():
             label = route_output(f, ".txt", text)
             print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_rows.append([
-            f.name, f.suffix.lower(), "-", len(text.split()),
-            text[:300].replace("\n", " "),
-        ])
+        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
         archive_source(f, args.archive_dir)
 
@@ -884,6 +937,7 @@ def main():
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             image_count = 0
+            label = out_path.name
         else:
             report_path = None
             if args.ocr_report is not None:
@@ -912,10 +966,7 @@ def main():
             print(f"[done, Office] {f.name} -> {label}"
                   f" ({len(text)} chars, {image_count} images OCR'd)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_rows.append([
-            f.name, f.suffix.lower(), "-", len(text.split()),
-            text[:300].replace("\n", " "),
-        ])
+        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
         archive_source(f, args.archive_dir)
 
@@ -926,12 +977,13 @@ def main():
         if should_skip(out_path):
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
+            label = out_path.name
         else:
             text = f.read_text(errors="replace") if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
             label = route_output(f, ".txt", text)
             print(f"[done] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_rows.append([f.name, f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " ")])
+        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
         archive_source(f, args.archive_dir)
 
@@ -964,7 +1016,7 @@ def main():
             file_started = time.monotonic()
             text = native_extract_pdf(pdf)
             label = route_output(pdf, ".txt", text)
-            manifest_rows.append([pdf.name, ".pdf", pages, len(text.split()), text[:300].replace("\n", " ")])
+            manifest_entries[pdf] = (".pdf", pages, len(text.split()), text[:300].replace("\n", " "), label)
             print(f"[done, native] {pdf.name} -> {label} ({len(text)} chars, {pages} pages)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
             completed_sources.append(pdf)
@@ -1022,8 +1074,9 @@ def main():
                         full_text += f"\n\n--- Page {pn} ---\n\n{page_results[pdf][pn].strip()}\n"
                     label = route_output(pdf, ".txt", full_text)
                     pages_total = pdf_page_count(pdf)
-                    manifest_rows.append(
-                        [pdf.name, ".pdf", pages_total, len(full_text.split()), full_text[:300].replace("\n", " ")]
+                    manifest_entries[pdf] = (
+                        ".pdf", pages_total, len(full_text.split()),
+                        full_text[:300].replace("\n", " "), label,
                     )
                     print(f"[done, OCR] {pdf.name} -> {label} ({len(full_text)} chars, {pages_total} pages)"
                           f" | time {format_duration(time.monotonic() - file_started[pdf])}")
@@ -1040,8 +1093,9 @@ def main():
             # Everything finished before the interrupt already has its output
             # recorded -- make sure the merge/manifest reflect that too instead
             # of being silently skipped by the early exit below.
-            write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
-            write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
+            line_ranges = write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
+            manifest_rows = assemble_manifest_rows(all_files, manifest_entries, line_ranges, concat_target)
+            write_manifest_file(args.meta_dir, manifest_rows, args.manifest, to_stderr=args.stdout)
             raise SystemExit(130)
         else:
             ex.shutdown(wait=True)
@@ -1050,8 +1104,9 @@ def main():
             # get to clean up itself.
             shutil.rmtree(run_tmp_root, ignore_errors=True)
 
-    write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
-    write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
+    line_ranges = write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
+    manifest_rows = assemble_manifest_rows(all_files, manifest_entries, line_ranges, concat_target)
+    write_manifest_file(args.meta_dir, manifest_rows, args.manifest, to_stderr=args.stdout)
 
 
 if __name__ == "__main__":

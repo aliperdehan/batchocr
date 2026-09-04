@@ -42,21 +42,36 @@ Dependencies:
   Pandoc and print a warning.
 
 Common commands:
-  batchocr sources/ out/ --dpi 300 --archive-dir sources/parsed
-  batchocr thelist/scholar thelist/txt/scholar --hybrid --quality-threshold 0.85 --archive-dir thelist/done/scholar
-  batchocr sources/ out/ --hybrid --quality-threshold 0.85
+  batchocr sources/ -o out/ --dpi 300 --archive-dir sources/parsed
+  batchocr thelist/scholar -o thelist/txt/scholar --hybrid --quality-threshold 0.85 --archive-dir thelist/done/scholar
+  batchocr sources/ -o out/ --hybrid --quality-threshold 0.85
   batchocr input.pdf
-  batchocr input.pdf out/ --force --log
-  batchocr input.pdf output.txt --hybrid
-  batchocr presentation.pptx out/ --save-images --ocr-report
+  batchocr input.pdf -o out/ --force --log
+  batchocr input.pdf -o output.txt --hybrid
+  batchocr presentation.pptx -o out/ --save-images --ocr-report
+  batchocr a.pdf b.pdf c.pdf -o out/ --hybrid
+  batchocr a.pdf b.pdf --hybrid -m
 
-Single-file output rule:
-  batchocr input.pdf .              -> ./input.txt
-  batchocr input.pdf out/           -> out/input.txt
-  batchocr input.pdf output.txt     -> exactly output.txt (not a directory)
+Input files:
+  Give one directory (batch mode, -o required), one file (single-file mode),
+  or several files (multi-file mode). A directory can't be mixed with other
+  inputs in the same run.
+
+Single-file output rule (exactly one input file):
+  batchocr input.pdf                -> beside input.pdf: input.txt
+  batchocr input.pdf -o .           -> ./input.txt
+  batchocr input.pdf -o out/        -> out/input.txt
+  batchocr input.pdf -o output.txt  -> exactly output.txt (not a directory)
+
+Multi-file output rule (more than one input file):
+  batchocr a.pdf b.pdf -o out/      -> out/a.txt, out/b.txt
+  batchocr a.pdf b.pdf              -> each output written beside its own source
+  -o must be a directory (or omitted) when more than one input file is given --
+  it is never taken as an exact output filename, so an existing file can't
+  accidentally be used as an output target and overwritten.
 
 Supplementary outputs:
-  batchocr sources/ out/ --meta-dir out/_meta
+  batchocr sources/ -o out/ --meta-dir out/_meta
   batchocr input.pdf -m
 """
 
@@ -135,7 +150,8 @@ class Tee:
         return self.terminal.isatty()
 
 
-def check_tools():
+def check_pdf_tools():
+    """Hard requirement, checked only once we know the run actually has PDFs."""
     needed = ["pdfinfo", "pdftoppm", "tesseract"]
     missing = [t for t in needed if shutil.which(t) is None]
     if missing:
@@ -143,6 +159,9 @@ def check_tools():
             f"Missing required tools: {', '.join(missing)}.\n"
             "See the install instructions in this script's header."
         )
+
+
+def check_tools():
     if shutil.which("pandoc") is None:
         print(
             "[warn] pandoc not found -- HTML/RTF/ODT files and Calibre fallback "
@@ -188,6 +207,18 @@ def archive_source(src: Path, archive_dir: Path | None) -> bool:
     shutil.move(str(src), str(dest))
     print(f"[archive] {src.name} -> {archive_dir}")
     return True
+
+
+def write_manifest_file(meta_dir: Path, manifest_rows: list, single_file: bool, manifest_flag: bool) -> None:
+    if manifest_flag or not single_file:
+        manifest_path = meta_dir / "manifest.tsv"
+        with manifest_path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f, delimiter="\t")
+            w.writerow(["filename", "type", "pages", "word_count", "snippet"])
+            w.writerows(manifest_rows)
+        print(f"\n[manifest] {manifest_path}")
+    else:
+        print("\n[manifest] disabled for single-file mode (use -m to enable)")
 
 
 def stop_executor(executor, futures):
@@ -242,9 +273,13 @@ def native_quality_for_file(pdf_path: Path, pages: int) -> float:
     return word_quality(out)
 
 
-def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str) -> str:
-    with tempfile.TemporaryDirectory() as td:
-        prefix = Path(td) / "p"
+def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str, tmp_root: Path) -> str:
+    # tmp_root is a run-wide scratch directory owned by the parent process, so
+    # that a forcibly-terminated worker (Ctrl-C) still gets its leftovers
+    # swept up by the parent's cleanup instead of orphaning files in /tmp.
+    td = Path(tempfile.mkdtemp(prefix=f"p{page_num}-", dir=tmp_root))
+    try:
+        prefix = td / "p"
         subprocess.run(
             [
                 "pdftoppm", "-png", "-r", str(dpi),
@@ -254,7 +289,7 @@ def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str) -> str:
             check=True,
             capture_output=True,
         )
-        imgs = sorted(Path(td).glob("p*.png"))
+        imgs = sorted(td.glob("p*.png"))
         if not imgs:
             return ""
         result = subprocess.run(
@@ -263,6 +298,8 @@ def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str) -> str:
             text=True,
         )
         return result.stdout
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def native_extract_pdf(pdf_path: Path) -> str:
@@ -383,12 +420,13 @@ def libreoffice_extract(src_path: Path) -> str:
         return converted.read_text(errors="replace")
 
 
-def office_convert(source_path: Path, out_dir: Path, pandoc_target: str,
+def office_convert(source_path: Path, md_file: Path, pandoc_target: str,
                    save_images: bool) -> tuple[Path, Path]:
-    """Convert a PPTX/DOCX to Markdown and return its Markdown/media paths."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    md_file = out_dir / f"{source_path.stem}.md"
-    media_root = out_dir if save_images else out_dir / ".media_tmp"
+    """Convert a PPTX/DOCX to Markdown at exactly md_file; return its Markdown/media paths."""
+    md_file.parent.mkdir(parents=True, exist_ok=True)
+    media_root = (
+        md_file.parent if save_images else md_file.parent / f".{md_file.stem}_media_tmp"
+    )
     media_root.mkdir(parents=True, exist_ok=True)
     source_format = source_path.suffix.lower().lstrip(".")
     targets = [
@@ -479,13 +517,13 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
     return len(ocr_results)
 
 
-def process_office(source_path: Path, out_dir: Path, pandoc_target: str,
+def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
                    save_images: bool, do_ocr: bool, langs: str,
                    report_path: Path | None) -> tuple[Path, int]:
-    md_file, media_root = office_convert(source_path, out_dir, pandoc_target, save_images)
+    md_file, media_root = office_convert(source_path, md_file_target, pandoc_target, save_images)
     try:
         image_count = office_inline_ocr(
-            md_file, media_root, out_dir, source_path.name, langs, report_path
+            md_file, media_root, md_file.parent, source_path.name, langs, report_path
         ) if do_ocr else 0
         return md_file, image_count
     finally:
@@ -498,10 +536,11 @@ def main():
     ap = argparse.ArgumentParser(
         description="Batch force-OCR / extract text from a mixed folder of source documents."
     )
-    ap.add_argument("input_path", type=Path,
-                     help="source directory, or one supported file for single-file mode")
-    ap.add_argument("output_dir", type=Path, nargs="?", default=None,
-                     help="output directory; in single-file mode, a path with an extension is an exact output file")
+    ap.add_argument("inputs", type=Path, nargs="+",
+                     help="one or more source files, or a single source directory")
+    ap.add_argument("-o", "--output", type=Path, default=None,
+                     help="output directory (batch/multi-file mode), or -- with a single "
+                          "input file -- an exact output file; omit to write beside each input")
     ap.add_argument("-j", "--jobs", type=int, default=None,
                      help="parallel workers (default: CPU count)")
     ap.add_argument("--dpi", type=int, default=300,
@@ -534,25 +573,57 @@ def main():
     args = ap.parse_args()
 
     check_tools()
-    raw_input = str(args.input_path.expanduser())
-    pattern_files = None
-    if any(ch in raw_input for ch in "*?[") and not Path(raw_input).exists():
-        pattern_files = sorted(Path(p).resolve() for p in glob.glob(raw_input) if Path(p).is_file())
-        if not pattern_files:
-            sys.exit(f"No files matched pattern: {raw_input}")
-        input_path = pattern_files[0].parent
+
+    # --- resolve inputs: expand any shell-quoted glob patterns, keep literal
+    # files/dirs as given. Every item here is checked to actually exist. ---
+    resolved_inputs = []
+    for raw in args.inputs:
+        raw_str = str(raw.expanduser())
+        if any(ch in raw_str for ch in "*?[") and not Path(raw_str).exists():
+            matches = sorted(Path(p).resolve() for p in glob.glob(raw_str) if Path(p).is_file())
+            if not matches:
+                sys.exit(f"No files matched pattern: {raw_str}")
+            resolved_inputs.extend(matches)
+        else:
+            resolved_inputs.append(Path(raw_str).resolve())
+    for p in resolved_inputs:
+        if not p.exists():
+            sys.exit(f"Input path not found: {p}")
+
+    # A single directory is batch mode. Anything else (one file, or several
+    # files) never gets to silently swallow a positional "output" argument --
+    # output is only ever taken from the explicit -o/--output flag, which is
+    # what stops a second *input* file from being mistaken for an output
+    # target and overwritten.
+    is_dir_mode = len(resolved_inputs) == 1 and resolved_inputs[0].is_dir()
+    if is_dir_mode:
+        input_path = resolved_inputs[0]
+        single_file = False
+        selected_file = None
+        explicit_files = None
     else:
-        input_path = Path(raw_input).resolve()
-    if not input_path.exists():
-        sys.exit(f"Input path not found: {input_path}")
-    single_file = input_path.is_file() and pattern_files is None
-    single_output_path = None
-    if single_file:
-        if input_path.suffix.lower() not in PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT:
+        for p in resolved_inputs:
+            if p.is_dir():
+                sys.exit(
+                    f"{p} is a directory; pass a single directory on its own, "
+                    "not mixed with other inputs"
+                )
+        single_file = len(resolved_inputs) == 1
+        input_path = resolved_inputs[0]
+        selected_file = input_path if single_file else None
+        explicit_files = None if single_file else resolved_inputs
+        if single_file and input_path.suffix.lower() not in (
+            PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT
+        ):
             sys.exit("No handler is registered for this single-file extension")
-        args.input_dir = input_path.parent
-        selected_file = input_path
-        requested_output = args.output_dir
+
+    single_output_path = None
+    requested_output = args.output
+    if is_dir_mode:
+        if requested_output is None:
+            sys.exit("An output directory is required when the input is a directory")
+        args.output_dir = requested_output.expanduser()
+    elif single_file:
         if requested_output is None:
             args.output_dir = input_path.parent
         else:
@@ -564,33 +635,52 @@ def main():
             elif requested_output.suffix:
                 single_output_path = requested_output.resolve()
                 args.output_dir = single_output_path.parent
+            elif requested_output.exists():
+                sys.exit(
+                    f"{requested_output} already exists and has no file extension; point "
+                    "-o/--output at a directory, or an exact filename with an extension"
+                )
             else:
                 args.output_dir = requested_output
     else:
-        args.input_dir = input_path
-        selected_file = None
-        if args.output_dir is None:
-            args.output_dir = input_path.parent if pattern_files else None
-            if args.output_dir is None:
-                sys.exit("An output directory is required when the input is a directory")
-    args.output_dir = args.output_dir.expanduser().resolve()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    args.meta_dir = (args.meta_dir or args.output_dir).expanduser().resolve()
+        # Several explicit input files, no single shared input directory.
+        if requested_output is None:
+            args.output_dir = None  # each file's output is written beside itself
+        else:
+            requested_output = requested_output.expanduser()
+            if requested_output.suffix and not (requested_output.exists() and requested_output.is_dir()):
+                sys.exit(
+                    "-o/--output must be a directory when multiple input files are given "
+                    f"(got what looks like a single filename: {requested_output})"
+                )
+            args.output_dir = requested_output
+
+    if args.output_dir is not None:
+        args.output_dir = args.output_dir.expanduser().resolve()
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        default_meta_dir = args.output_dir
+    else:
+        default_meta_dir = input_path.parent
+    args.meta_dir = (args.meta_dir or default_meta_dir).expanduser().resolve()
     args.meta_dir.mkdir(parents=True, exist_ok=True)
-    
+
     def output_for(source: Path, extension: str) -> Path:
         if single_output_path is not None:
             return single_output_path
-        return args.output_dir / f"{source.stem}{extension}"
+        base_dir = args.output_dir if args.output_dir is not None else source.parent
+        return base_dir / f"{source.stem}{extension}"
     if args.log is not None:
         log_path = args.meta_dir / "batchocr.log" if args.log == "" else Path(args.log).expanduser().resolve()
         enable_logging(log_path)
     if args.archive_dir:
         args.archive_dir.mkdir(parents=True, exist_ok=True)
 
-    all_files = pattern_files if pattern_files is not None else ([selected_file] if selected_file else sorted(
-        p for p in args.input_dir.iterdir() if p.is_file()
-    ))
+    if is_dir_mode:
+        all_files = sorted(p for p in input_path.iterdir() if p.is_file())
+    elif single_file:
+        all_files = [selected_file]
+    else:
+        all_files = explicit_files
     pdf_files, direct_files, calibre_files, libreoffice_files, pandoc_files, office_files, other_files = [], [], [], [], [], [], []
     for f in all_files:
         ext = f.suffix.lower()
@@ -608,6 +698,9 @@ def main():
             office_files.append(f)
         else:
             other_files.append(f)
+
+    if pdf_files:
+        check_pdf_tools()
 
     if other_files:
         print(f"[warn] {len(other_files)} file(s) have no registered handler and will be skipped:",
@@ -690,7 +783,7 @@ def main():
                 )
             print(f"[convert] {f.name}")
             out_path, image_count = process_office(
-                f, args.output_dir, args.pandoc_to, args.save_images,
+                f, out_path, args.pandoc_to, args.save_images,
                 not args.no_office_ocr, args.lang, report_path,
             )
             text = out_path.read_text(errors="replace")
@@ -775,9 +868,10 @@ def main():
         last_progress_done = 0
         last_progress_time = batch_started
         file_started = {pdf: batch_started for pdf in pending_counts}
+        run_tmp_root = Path(tempfile.mkdtemp(prefix="batchocr-run-"))
         ex = cf.ProcessPoolExecutor(max_workers=args.jobs)
         future_map = {
-            ex.submit(ocr_one_page, pdf, p, args.dpi, args.lang): (pdf, p)
+            ex.submit(ocr_one_page, pdf, p, args.dpi, args.lang, run_tmp_root): (pdf, p)
             for pdf, p, _ in tasks
         }
         try:
@@ -823,27 +917,19 @@ def main():
                 file=sys.stderr,
             )
             stop_executor(ex, future_map)
+            # Everything finished before the interrupt already has its output
+            # file on disk -- make sure the manifest reflects that too instead
+            # of being silently skipped by the early exit below.
+            write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
             raise SystemExit(130)
         else:
             ex.shutdown(wait=True)
+        finally:
+            # Sweeps any page temp-dirs a forcibly-terminated worker didn't
+            # get to clean up itself.
+            shutil.rmtree(run_tmp_root, ignore_errors=True)
 
-    write_manifest = args.manifest or not single_file
-    if write_manifest:
-        manifest_path = args.meta_dir / "manifest.tsv"
-        with manifest_path.open("w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f, delimiter="\t")
-            w.writerow(["filename", "type", "pages", "word_count", "snippet"])
-            w.writerows(manifest_rows)
-        print(f"\n[manifest] {manifest_path}")
-    else:
-        print("\n[manifest] disabled for single-file mode (use -m to enable)")
-
-    if args.archive_dir:
-        moved = 0
-        for src in completed_sources:
-            moved += int(archive_source(src, args.archive_dir))
-        if moved:
-            print(f"[archive] moved {moved} source file(s) to {args.archive_dir}")
+    write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
 
 
 if __name__ == "__main__":

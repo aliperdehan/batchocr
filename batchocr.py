@@ -80,6 +80,7 @@ Multi-file output rule (more than one input file):
 Merging multiple files into one stream (-c/--concat and -s/--stdout):
   batchocr a.pdf b.pdf -o notes.txt --concat  -> notes.txt, sections headed
                                                   "=== a.pdf ===" / "=== b.pdf ==="
+  batchocr sources/ -o notes.txt --concat     -> same, for every file in a directory
   batchocr a.pdf b.pdf --stdout               -> same merge, printed to stdout
   batchocr sources/ --stdout                  -> whole directory batch, to stdout
   batchocr input.pdf --stdout                 -> single file, printed raw (no header)
@@ -723,10 +724,27 @@ def main():
         ):
             sys.exit("No handler is registered for this single-file extension")
 
-    if args.concat and (is_dir_mode or single_file):
-        print("[warn] --concat/-c only applies with multiple input files; ignoring",
+    if args.concat and single_file:
+        print("[warn] --concat/-c only applies with a directory or multiple input files; ignoring",
               file=sys.stderr)
         args.concat = False
+
+    def resolve_concat_target(requested: Path | None) -> Path:
+        """Validate -o for --concat (dir batch or multi-file) and return the merge target."""
+        if requested is None or not requested.expanduser().suffix:
+            sys.exit(
+                "--concat/-c requires -o/--output to be an exact output filename "
+                "(e.g. -o notes.txt), not a directory"
+            )
+        target = requested.expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if args.save_images:
+            print(
+                "[warn] --save-images has no effect on Office files in --concat mode "
+                "(each conversion uses a throwaway scratch directory)",
+                file=sys.stderr,
+            )
+        return target
 
     single_output_path = None
     concat_target = None
@@ -739,9 +757,16 @@ def main():
             print("[warn] --save-images has no effect on Office files with --stdout "
                   "(each conversion uses a throwaway scratch directory)", file=sys.stderr)
     elif is_dir_mode:
-        if requested_output is None:
-            sys.exit("An output directory is required when the input is a directory (or pass --stdout)")
-        args.output_dir = requested_output.expanduser()
+        if args.concat:
+            concat_target = resolve_concat_target(requested_output)
+            args.output_dir = None
+        elif requested_output is None:
+            sys.exit(
+                "An output directory is required when the input is a directory "
+                "(or pass --concat/-c -o file.txt, or --stdout)"
+            )
+        else:
+            args.output_dir = requested_output.expanduser()
     elif single_file:
         if requested_output is None:
             args.output_dir = input_path.parent
@@ -764,20 +789,8 @@ def main():
     else:
         # Several explicit input files, no single shared input directory.
         if args.concat:
-            if requested_output is None or not requested_output.expanduser().suffix:
-                sys.exit(
-                    "--concat/-c requires -o/--output to be an exact output filename "
-                    "(e.g. -o notes.txt), not a directory"
-                )
-            concat_target = requested_output.expanduser().resolve()
-            concat_target.parent.mkdir(parents=True, exist_ok=True)
+            concat_target = resolve_concat_target(requested_output)
             args.output_dir = None
-            if args.save_images:
-                print(
-                    "[warn] --save-images has no effect on Office files in --concat mode "
-                    "(each conversion uses a throwaway scratch directory)",
-                    file=sys.stderr,
-                )
         elif requested_output is None:
             args.output_dir = None  # each file's output is written beside itself
         else:

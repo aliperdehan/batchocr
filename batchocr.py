@@ -21,8 +21,9 @@ Important behavior:
   - This is extension-based, not a universal wrapper around every format a
     third-party program might accept. Unknown extensions are explicitly
     reported as skipped. Add a handler before relying on a new format.
-  - Directory runs require an output directory. Single-file runs accept an
-    optional output directory; if omitted, output is written beside the input.
+  - Single-file and directory runs both accept an optional output; if omitted,
+    output is written beside the input (a directory merges into "<dirname>.txt"
+    beside it, same as --concat -- see "Directory runs" below).
   - Existing output is skipped on normal reruns. Use --force to redo it.
     Single-file mode always processes the selected file.
   - Completed files are written as soon as ready. With --archive-dir, each
@@ -88,7 +89,11 @@ Merging multiple files into one stream (-c/--concat and -s/--stdout):
   messages move to stderr in --stdout mode, so stdout carries only the
   extracted text -- safe to pipe into another command or script.
 
-Directory runs require an output directory unless --stdout is given.
+Directory runs:
+  batchocr sources/                      -> merged into sources.txt beside sources/
+  batchocr sources/ -o out/               -> one output file per source, in out/
+  batchocr sources/ -o notes.txt --concat -> merged into notes.txt (explicit name)
+  batchocr sources/ --stdout              -> merged, printed to stdout
 
 Supplementary outputs:
   batchocr sources/ -o out/ --meta-dir out/_meta
@@ -760,13 +765,15 @@ def main():
         if args.concat:
             concat_target = resolve_concat_target(requested_output)
             args.output_dir = None
-        elif requested_output is None:
-            sys.exit(
-                "An output directory is required when the input is a directory "
-                "(or pass --concat/-c -o file.txt, or --stdout)"
-            )
-        else:
+        elif requested_output is not None:
             args.output_dir = requested_output.expanduser()
+        else:
+            # No -o and no --concat: merge the whole directory into
+            # "<dirname>.txt" beside it -- the same "write beside the input,
+            # named after it" convention single-file mode already uses.
+            concat_target = input_path.parent / f"{input_path.name}.txt"
+            args.output_dir = None
+            args.concat = True
     elif single_file:
         if requested_output is None:
             args.output_dir = input_path.parent

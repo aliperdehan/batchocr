@@ -43,25 +43,28 @@ Dependencies:
 
 Common commands:
   batchocr sources/ -o out/ --dpi 300 --archive-dir sources/parsed
-  batchocr thelist/scholar -o thelist/txt/scholar --hybrid --quality-threshold 0.85 --archive-dir thelist/done/scholar
-  batchocr sources/ -o out/ --hybrid --quality-threshold 0.85
+  batchocr thelist/scholar -o thelist/txt/scholar -H --quality-threshold 0.85 --archive-dir thelist/done/scholar
+  batchocr sources/ -o out/ -H --quality-threshold 0.85
   batchocr input.pdf
   batchocr input.pdf -o out/ --force --log
-  batchocr input.pdf -o output.txt --hybrid
+  batchocr input.pdf -o output.txt -H
   batchocr presentation.pptx -o out/ --save-images --ocr-report
-  batchocr a.pdf b.pdf c.pdf -o out/ --hybrid
-  batchocr a.pdf b.pdf --hybrid -m
+  batchocr a.pdf b.pdf c.pdf -o out/ -H
+  batchocr a.pdf b.pdf -H -m
+  batchocr a.pdf b.pdf c.pdf -o notes.txt --concat
+  batchocr a.pdf b.pdf --stdout | some-other-tool
 
 Input files:
-  Give one directory (batch mode, -o required), one file (single-file mode),
-  or several files (multi-file mode). A directory can't be mixed with other
-  inputs in the same run.
+  Give one directory (batch mode), one file (single-file mode), or several
+  files (multi-file mode). A directory can't be mixed with other inputs in
+  the same run. -H is a short alias for --hybrid (-h is taken by --help).
 
 Single-file output rule (exactly one input file):
   batchocr input.pdf                -> beside input.pdf: input.txt
   batchocr input.pdf -o .           -> ./input.txt
   batchocr input.pdf -o out/        -> out/input.txt
   batchocr input.pdf -o output.txt  -> exactly output.txt (not a directory)
+  batchocr input.pdf --stdout       -> extracted text printed to the terminal
 
 Multi-file output rule (more than one input file):
   batchocr a.pdf b.pdf -o out/      -> out/a.txt, out/b.txt
@@ -69,6 +72,18 @@ Multi-file output rule (more than one input file):
   -o must be a directory (or omitted) when more than one input file is given --
   it is never taken as an exact output filename, so an existing file can't
   accidentally be used as an output target and overwritten.
+
+Merging multiple files into one stream (-c/--concat and -s/--stdout):
+  batchocr a.pdf b.pdf -o notes.txt --concat  -> notes.txt, sections headed
+                                                  "=== a.pdf ===" / "=== b.pdf ==="
+  batchocr a.pdf b.pdf --stdout               -> same merge, printed to stdout
+  batchocr sources/ --stdout                  -> whole directory batch, to stdout
+  batchocr input.pdf --stdout                 -> single file, printed raw (no header)
+  --stdout is mutually exclusive with -o/--output. All progress/status/manifest
+  messages move to stderr in --stdout mode, so stdout carries only the
+  extracted text -- safe to pipe into another command or script.
+
+Directory runs require an output directory unless --stdout is given.
 
 Supplementary outputs:
   batchocr sources/ -o out/ --meta-dir out/_meta
@@ -219,6 +234,26 @@ def write_manifest_file(meta_dir: Path, manifest_rows: list, single_file: bool, 
         print(f"\n[manifest] {manifest_path}")
     else:
         print("\n[manifest] disabled for single-file mode (use -m to enable)")
+
+
+def write_merged_output(concat_target: Path | None, dump_stdout: bool,
+                         concat_entries: dict, ordered_files: list) -> None:
+    """Merge whatever's in concat_entries, in original input order, either into
+    concat_target or (dump_stdout) straight to the real terminal stdout -- which
+    stays the true stdout even after main() redirects sys.stdout to sys.stderr."""
+    if concat_target is None and not dump_stdout:
+        return
+    parts = [
+        f"=== {f.name} ===\n\n{concat_entries[f].strip()}\n"
+        for f in ordered_files if f in concat_entries
+    ]
+    merged = "\n".join(parts) + ("\n" if parts else "")
+    if dump_stdout:
+        sys.__stdout__.write(merged)
+        print(f"[stdout] dumped {len(parts)}/{len(ordered_files)} file(s)", file=sys.stderr)
+    else:
+        concat_target.write_text(merged, encoding="utf-8")
+        print(f"\n[concat] merged {len(parts)}/{len(ordered_files)} file(s) -> {concat_target}")
 
 
 def stop_executor(executor, futures):
@@ -540,15 +575,27 @@ def main():
                      help="one or more source files, or a single source directory")
     ap.add_argument("-o", "--output", type=Path, default=None,
                      help="output directory (batch/multi-file mode), or -- with a single "
-                          "input file -- an exact output file; omit to write beside each input")
+                          "input file, or with --concat -- an exact output file; "
+                          "omit to write beside each input")
+    ap.add_argument("-c", "--concat", action="store_true",
+                     help="with multiple input files, merge all extracted text into the "
+                          "single -o/--output file (each section headed by '=== filename ==='), "
+                          "instead of -o needing to be a directory")
+    ap.add_argument("-s", "--stdout", action="store_true",
+                     help="print extracted text to the terminal instead of writing files "
+                          "(single file: raw; directory/multi-file: merged with '=== filename ===' "
+                          "headers, like --concat). Mutually exclusive with -o/--output; all "
+                          "progress/status/manifest messages move to stderr so stdout stays clean "
+                          "for piping into another command or script")
     ap.add_argument("-j", "--jobs", type=int, default=None,
                      help="parallel workers (default: CPU count)")
     ap.add_argument("--dpi", type=int, default=300,
                      help="OCR rasterisation DPI (default 300)")
     ap.add_argument("--lang", default="eng",
                      help="tesseract language(s), e.g. eng+rus for the Kazakh/Russian journal file")
-    ap.add_argument("--hybrid", action="store_true",
-                     help="skip full-page OCR for PDFs whose native text layer already scores well")
+    ap.add_argument("-H", "--hybrid", action="store_true",
+                     help="skip full-page OCR for PDFs whose native text layer already scores well "
+                          "(-H since -h is taken by --help)")
     ap.add_argument("--quality-threshold", type=float, default=0.75,
                      help="native-quality cutoff for --hybrid mode (default 0.75)")
     ap.add_argument("--force", action="store_true",
@@ -571,6 +618,8 @@ def main():
     ap.add_argument("--pandoc-to", default="markdown+tex_math_dollars",
                      help="preferred Pandoc target for PPTX/DOCX")
     args = ap.parse_args()
+    if args.stdout and args.output is not None:
+        sys.exit("--stdout/-s and -o/--output are mutually exclusive")
 
     check_tools()
 
@@ -617,11 +666,24 @@ def main():
         ):
             sys.exit("No handler is registered for this single-file extension")
 
+    if args.concat and (is_dir_mode or single_file):
+        print("[warn] --concat/-c only applies with multiple input files; ignoring",
+              file=sys.stderr)
+        args.concat = False
+
     single_output_path = None
+    concat_target = None
     requested_output = args.output
-    if is_dir_mode:
+    if args.stdout:
+        # Real output goes to the terminal; this is just a harmless default
+        # location for manifest.tsv (no per-file writes happen in this mode).
+        args.output_dir = input_path if is_dir_mode else input_path.parent
+        if args.save_images:
+            print("[warn] --save-images has no effect on Office files with --stdout "
+                  "(each conversion uses a throwaway scratch directory)", file=sys.stderr)
+    elif is_dir_mode:
         if requested_output is None:
-            sys.exit("An output directory is required when the input is a directory")
+            sys.exit("An output directory is required when the input is a directory (or pass --stdout)")
         args.output_dir = requested_output.expanduser()
     elif single_file:
         if requested_output is None:
@@ -644,14 +706,31 @@ def main():
                 args.output_dir = requested_output
     else:
         # Several explicit input files, no single shared input directory.
-        if requested_output is None:
+        if args.concat:
+            if requested_output is None or not requested_output.expanduser().suffix:
+                sys.exit(
+                    "--concat/-c requires -o/--output to be an exact output filename "
+                    "(e.g. -o notes.txt), not a directory"
+                )
+            concat_target = requested_output.expanduser().resolve()
+            concat_target.parent.mkdir(parents=True, exist_ok=True)
+            args.output_dir = None
+            if args.save_images:
+                print(
+                    "[warn] --save-images has no effect on Office files in --concat mode "
+                    "(each conversion uses a throwaway scratch directory)",
+                    file=sys.stderr,
+                )
+        elif requested_output is None:
             args.output_dir = None  # each file's output is written beside itself
         else:
             requested_output = requested_output.expanduser()
             if requested_output.suffix and not (requested_output.exists() and requested_output.is_dir()):
                 sys.exit(
                     "-o/--output must be a directory when multiple input files are given "
-                    f"(got what looks like a single filename: {requested_output})"
+                    f"(got what looks like a single filename: {requested_output}). "
+                    "Pass --concat/-c to merge them into that one file, or --stdout to "
+                    "print them to the terminal instead."
                 )
             args.output_dir = requested_output
 
@@ -659,6 +738,8 @@ def main():
         args.output_dir = args.output_dir.expanduser().resolve()
         args.output_dir.mkdir(parents=True, exist_ok=True)
         default_meta_dir = args.output_dir
+    elif concat_target is not None:
+        default_meta_dir = concat_target.parent
     else:
         default_meta_dir = input_path.parent
     args.meta_dir = (args.meta_dir or default_meta_dir).expanduser().resolve()
@@ -669,11 +750,39 @@ def main():
             return single_output_path
         base_dir = args.output_dir if args.output_dir is not None else source.parent
         return base_dir / f"{source.stem}{extension}"
+
+    def should_skip(out_path: Path) -> bool:
+        # No sensible "existing output" to compare against once several
+        # sources are being merged into one stream (file or stdout).
+        return (
+            out_path.exists() and not args.force and not single_file
+            and not args.concat and not args.stdout
+        )
+
+    def route_output(source: Path, extension: str, text: str) -> str:
+        """Send extracted text to wherever it belongs; return a label for the log line."""
+        if args.stdout:
+            if single_file:
+                sys.__stdout__.write(text if text.endswith("\n") else text + "\n")
+                return "(stdout)"
+            concat_entries[source] = text
+            return "(stdout, pending merge)"
+        if args.concat:
+            concat_entries[source] = text
+            return concat_target.name
+        out_path = output_for(source, extension)
+        out_path.write_text(text, encoding="utf-8")
+        return out_path.name
     if args.log is not None:
         log_path = args.meta_dir / "batchocr.log" if args.log == "" else Path(args.log).expanduser().resolve()
         enable_logging(log_path)
     if args.archive_dir:
         args.archive_dir.mkdir(parents=True, exist_ok=True)
+    if args.stdout:
+        # Every plain print() from here on lands on stderr (still captured by
+        # --log's Tee, if that's active) so real stdout carries only the text
+        # written explicitly via sys.__stdout__ -- safe to pipe.
+        sys.stdout = sys.stderr
 
     if is_dir_mode:
         all_files = sorted(p for p in input_path.iterdir() if p.is_file())
@@ -711,12 +820,13 @@ def main():
 
     manifest_rows = []
     completed_sources = []  # source Paths whose output is confirmed present
+    concat_entries = {}  # source Path -> extracted text, only populated in --concat mode
 
     # --- ebook/comic formats: Calibre first, Pandoc fallback ---
     for f in calibre_files:
         file_started = time.monotonic()
         out_path = output_for(f, ".txt")
-        if out_path.exists() and not args.force and not single_file:
+        if should_skip(out_path):
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             method = "existing output"
@@ -727,11 +837,11 @@ def main():
                 print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
                       file=sys.stderr)
                 continue
-            out_path.write_text(text, encoding="utf-8")
+            label = route_output(f, ".txt", text)
             if not text.strip():
                 print(f"[warn] {f.name}: extracted output is empty; check whether it is image-only",
                       file=sys.stderr)
-            print(f"[done, {method}] {f.name} -> {out_path.name} ({len(text)} chars)"
+            print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_rows.append([
             f.name, f.suffix.lower(), "-", len(text.split()),
@@ -744,7 +854,7 @@ def main():
     for f in libreoffice_files:
         file_started = time.monotonic()
         out_path = output_for(f, ".txt")
-        if out_path.exists() and not args.force and not single_file:
+        if should_skip(out_path):
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             method = "existing output"
@@ -756,8 +866,8 @@ def main():
                 print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
                       file=sys.stderr)
                 continue
-            out_path.write_text(text, encoding="utf-8")
-            print(f"[done, {method}] {f.name} -> {out_path.name} ({len(text)} chars)"
+            label = route_output(f, ".txt", text)
+            print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_rows.append([
             f.name, f.suffix.lower(), "-", len(text.split()),
@@ -770,7 +880,7 @@ def main():
     for f in office_files:
         file_started = time.monotonic()
         out_path = output_for(f, ".md")
-        if out_path.exists() and not args.force and not single_file:
+        if should_skip(out_path):
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
             image_count = 0
@@ -782,12 +892,24 @@ def main():
                     if args.ocr_report == "" else Path(args.ocr_report)
                 )
             print(f"[convert] {f.name}")
-            out_path, image_count = process_office(
-                f, out_path, args.pandoc_to, args.save_images,
-                not args.no_office_ocr, args.lang, report_path,
-            )
-            text = out_path.read_text(errors="replace")
-            print(f"[done, Office] {f.name} -> {out_path.name}"
+            if args.concat or args.stdout:
+                # Pandoc needs a real file to convert into; use a throwaway
+                # scratch dir and just keep the resulting text.
+                with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
+                    scratch_md, image_count = process_office(
+                        f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
+                        not args.no_office_ocr, args.lang, report_path,
+                    )
+                    text = scratch_md.read_text(errors="replace")
+                label = route_output(f, ".md", text)
+            else:
+                out_path, image_count = process_office(
+                    f, out_path, args.pandoc_to, args.save_images,
+                    not args.no_office_ocr, args.lang, report_path,
+                )
+                text = out_path.read_text(errors="replace")
+                label = out_path.name
+            print(f"[done, Office] {f.name} -> {label}"
                   f" ({len(text)} chars, {image_count} images OCR'd)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_rows.append([
@@ -801,13 +923,13 @@ def main():
     for f in direct_files + pandoc_files:
         file_started = time.monotonic()
         out_path = output_for(f, ".txt")
-        if out_path.exists() and not args.force and not single_file:
+        if should_skip(out_path):
             print(f"[skip] {f.name} already has output")
             text = out_path.read_text(errors="replace")
         else:
             text = f.read_text(errors="replace") if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
-            out_path.write_text(text, encoding="utf-8")
-            print(f"[done] {f.name} -> {out_path.name} ({len(text)} chars)"
+            label = route_output(f, ".txt", text)
+            print(f"[done] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_rows.append([f.name, f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " ")])
         completed_sources.append(f)
@@ -817,7 +939,7 @@ def main():
     pending_pdfs = []
     for pdf in pdf_files:
         out_path = output_for(pdf, ".txt")
-        if out_path.exists() and not args.force and not single_file:
+        if should_skip(out_path):
             print(f"[skip] {pdf.name} already has output (use --force to redo)")
             completed_sources.append(pdf)
             archive_source(pdf, args.archive_dir)
@@ -841,10 +963,9 @@ def main():
         if use_native:
             file_started = time.monotonic()
             text = native_extract_pdf(pdf)
-            out_path = output_for(pdf, ".txt")
-            out_path.write_text(text, encoding="utf-8")
+            label = route_output(pdf, ".txt", text)
             manifest_rows.append([pdf.name, ".pdf", pages, len(text.split()), text[:300].replace("\n", " ")])
-            print(f"[done, native] {pdf.name} -> {out_path.name} ({len(text)} chars, {pages} pages)"
+            print(f"[done, native] {pdf.name} -> {label} ({len(text)} chars, {pages} pages)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
             completed_sources.append(pdf)
             archive_source(pdf, args.archive_dir)
@@ -896,16 +1017,15 @@ def main():
                     last_progress_time = time.monotonic()
 
                 if pending_counts[pdf] == 0:
-                    out_path = output_for(pdf, ".txt")
                     full_text = ""
                     for pn in sorted(page_results[pdf]):
                         full_text += f"\n\n--- Page {pn} ---\n\n{page_results[pdf][pn].strip()}\n"
-                    out_path.write_text(full_text, encoding="utf-8")
+                    label = route_output(pdf, ".txt", full_text)
                     pages_total = pdf_page_count(pdf)
                     manifest_rows.append(
                         [pdf.name, ".pdf", pages_total, len(full_text.split()), full_text[:300].replace("\n", " ")]
                     )
-                    print(f"[done, OCR] {pdf.name} -> {out_path.name} ({len(full_text)} chars, {pages_total} pages)"
+                    print(f"[done, OCR] {pdf.name} -> {label} ({len(full_text)} chars, {pages_total} pages)"
                           f" | time {format_duration(time.monotonic() - file_started[pdf])}")
                     completed_sources.append(pdf)
                     archive_source(pdf, args.archive_dir)
@@ -918,8 +1038,9 @@ def main():
             )
             stop_executor(ex, future_map)
             # Everything finished before the interrupt already has its output
-            # file on disk -- make sure the manifest reflects that too instead
+            # recorded -- make sure the merge/manifest reflect that too instead
             # of being silently skipped by the early exit below.
+            write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
             write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
             raise SystemExit(130)
         else:
@@ -929,6 +1050,7 @@ def main():
             # get to clean up itself.
             shutil.rmtree(run_tmp_root, ignore_errors=True)
 
+    write_merged_output(concat_target, args.stdout and not single_file, concat_entries, all_files)
     write_manifest_file(args.meta_dir, manifest_rows, single_file, args.manifest)
 
 

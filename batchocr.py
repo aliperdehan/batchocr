@@ -3,9 +3,20 @@
 batchocr -- batch document extraction and OCR.
 
 What it handles:
-  - PDF: rasterises every page and runs Tesseract OCR at 300 DPI by default.
-  - PDF --hybrid: samples the native text layer. Files scoring at least the
-    quality threshold use pdftotext; lower-scoring files receive full OCR.
+  - PDF: hybrid text extraction by default -- samples the native text layer,
+    and files scoring at least the quality threshold use pdftotext; lower-
+    scoring (garbled/scanned) files receive full-page Tesseract OCR
+    automatically. Use --full-ocr to always force full OCR on every page
+    regardless of native text quality (the old default; still the better
+    choice for garbled/scanned sources). -H/--hybrid is kept as a harmless
+    no-op for backward compatibility.
+  - Images (.png/.jpg/.jpeg/.tif/.tiff/.bmp/.pnm): OCRed directly with
+    Tesseract, no rasterisation needed. A single image is treated like a
+    single-page document. A directory of page images (page1.png, page2.png,
+    ...) is treated like one document's pages: sorted in natural numeric
+    order and, since directory input with no -o merges by default (see
+    "Directory runs" below), combined into one output automatically -- the
+    same way --concat combines multiple files.
   - PPTX/DOCX: converts to Markdown with Pandoc, OCRs extracted images, and
     places each image's OCR below its image reference. Images are temporary
     unless --save-images is used.
@@ -47,22 +58,26 @@ Dependencies:
   Pandoc and print a warning.
 
 Common commands:
-  batchocr sources/ -o out/ --dpi 300 --archive-dir sources/parsed
-  batchocr thelist/scholar -o thelist/txt/scholar -H --quality-threshold 0.85 --archive-dir thelist/done/scholar
-  batchocr sources/ -o out/ -H --quality-threshold 0.85
+  batchocr sources/ -o out/ --dpi 300 -a sources/parsed
+  batchocr thelist/scholar -o thelist/txt/scholar --quality-threshold 0.85 -a thelist/done/scholar
+  batchocr sources/ -o out/ --quality-threshold 0.85
   batchocr input.pdf
   batchocr input.pdf -o out/ --force --log
-  batchocr input.pdf -o output.txt -H
+  batchocr input.pdf -o output.txt --full-ocr
   batchocr presentation.pptx -o out/ --save-images --ocr-report
-  batchocr a.pdf b.pdf c.pdf -o out/ -H
-  batchocr a.pdf b.pdf -H -m
+  batchocr a.pdf b.pdf c.pdf -o out/
+  batchocr a.pdf b.pdf -m
   batchocr a.pdf b.pdf c.pdf -o notes.txt --concat
   batchocr a.pdf b.pdf --stdout | some-other-tool
+  batchocr pages/ -o book.txt --concat
+  batchocr scan.png
 
 Input files:
   Give one directory (batch mode), one file (single-file mode), or several
   files (multi-file mode). A directory can't be mixed with other inputs in
-  the same run. -H is a short alias for --hybrid (-h is taken by --help).
+  the same run. -a is a short alias for --archive-dir; -H is a legacy short
+  alias for --hybrid, now a no-op since hybrid extraction is the default
+  (-h is taken by --help).
 
 Single-file output rule (exactly one input file):
   batchocr input.pdf                -> beside input.pdf: input.txt
@@ -94,6 +109,8 @@ Directory runs:
   batchocr sources/ -o out/               -> one output file per source, in out/
   batchocr sources/ -o notes.txt --concat -> merged into notes.txt (explicit name)
   batchocr sources/ --stdout              -> merged, printed to stdout
+  batchocr pages/                         -> folder of page1.png, page2.png, ... merged
+                                              into pages.txt in natural page order
 
 Supplementary outputs:
   batchocr sources/ -o out/ --meta-dir out/_meta
@@ -134,6 +151,7 @@ PANDOC_EXT = {
     ".tsv", ".typst", ".vimwiki", ".xml", ".odt",
 }
 OFFICE_EXT = {".pptx", ".docx"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".pnm"}
 
 
 def find_tool(name: str) -> str | None:
@@ -184,6 +202,20 @@ def check_pdf_tools():
             f"Missing required tools: {', '.join(missing)}.\n"
             "See the install instructions in this script's header."
         )
+
+
+def check_image_tools():
+    """Hard requirement, checked only once we know the run actually has images."""
+    if shutil.which("tesseract") is None:
+        sys.exit(
+            "Missing required tool: tesseract.\n"
+            "See the install instructions in this script's header."
+        )
+
+
+def natural_sort_key(path: Path):
+    """Numeric-aware sort key so page2.png sorts before page10.png."""
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", path.name)]
 
 
 def check_tools():
@@ -344,7 +376,8 @@ def pdf_page_count(pdf_path: Path) -> int:
 
 def word_quality(text: str) -> float:
     """Cheap heuristic: fraction of tokens that look like real words,
-    not font-encoding garbage. Used only in --hybrid mode."""
+    not font-encoding garbage. Used only for the hybrid native-vs-OCR check
+    (skipped entirely when --full-ocr is given)."""
     tokens = re.findall(r"[A-Za-zÀ-ÿЀ-ӿ][A-Za-zÀ-ÿЀ-ӿ'\-]*", text)
     if not tokens:
         return 0.0
@@ -405,6 +438,16 @@ def native_extract_pdf(pdf_path: Path) -> str:
         capture_output=True,
         text=True,
         errors="replace",
+    )
+    return result.stdout
+
+
+def ocr_image(image_path: Path, lang: str) -> str:
+    """OCR a single standalone image file directly (no rasterisation needed)."""
+    result = subprocess.run(
+        ["tesseract", str(image_path), "stdout", "-l", lang],
+        capture_output=True,
+        text=True,
     )
     return result.stdout
 
@@ -656,13 +699,18 @@ def main():
     ap.add_argument("--lang", default="eng",
                      help="tesseract language(s), e.g. eng+rus for the Kazakh/Russian journal file")
     ap.add_argument("-H", "--hybrid", action="store_true",
-                     help="skip full-page OCR for PDFs whose native text layer already scores well "
-                          "(-H since -h is taken by --help)")
+                     help="hybrid PDF text extraction is on by default; this flag is kept only "
+                          "for backward compatibility and does nothing extra (-H since -h is "
+                          "taken by --help). Use --full-ocr to turn hybrid off instead")
+    ap.add_argument("--full-ocr", action="store_true",
+                     help="always force full-page Tesseract OCR on every PDF page, bypassing "
+                          "native-text-layer detection -- this was the old default, still the "
+                          "better choice for garbled/scanned sources")
     ap.add_argument("--quality-threshold", type=float, default=0.75,
-                     help="native-quality cutoff for --hybrid mode (default 0.75)")
+                     help="native-quality cutoff for hybrid mode (default 0.75)")
     ap.add_argument("--force", action="store_true",
                      help="reprocess files even if output already exists")
-    ap.add_argument("--archive-dir", type=Path, default=None,
+    ap.add_argument("-a", "--archive-dir", type=Path, default=None,
                      help="after processing, move each source file here once its output "
                           "exists -- keeps the input folder clean so future runs only see new files")
     ap.add_argument("-m", "--manifest", action="store_true",
@@ -725,7 +773,7 @@ def main():
         selected_file = input_path if single_file else None
         explicit_files = None if single_file else resolved_inputs
         if single_file and input_path.suffix.lower() not in (
-            PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT
+            PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT | IMAGE_EXT
         ):
             sys.exit("No handler is registered for this single-file extension")
 
@@ -862,12 +910,14 @@ def main():
         sys.stdout = sys.stderr
 
     if is_dir_mode:
-        all_files = sorted(p for p in input_path.iterdir() if p.is_file())
+        # Natural (numeric-aware) sort so a folder of page images -- page2.png,
+        # page10.png, ... -- merges back together in the right page order.
+        all_files = sorted((p for p in input_path.iterdir() if p.is_file()), key=natural_sort_key)
     elif single_file:
         all_files = [selected_file]
     else:
         all_files = explicit_files
-    pdf_files, direct_files, calibre_files, libreoffice_files, pandoc_files, office_files, other_files = [], [], [], [], [], [], []
+    pdf_files, direct_files, calibre_files, libreoffice_files, pandoc_files, office_files, image_files, other_files = [], [], [], [], [], [], [], []
     for f in all_files:
         ext = f.suffix.lower()
         if ext in PDF_EXT:
@@ -882,11 +932,15 @@ def main():
             pandoc_files.append(f)
         elif ext in OFFICE_EXT:
             office_files.append(f)
+        elif ext in IMAGE_EXT:
+            image_files.append(f)
         else:
             other_files.append(f)
 
     if pdf_files:
         check_pdf_tools()
+    if image_files:
+        check_image_tools()
 
     if other_files:
         print(f"[warn] {len(other_files)} file(s) have no registered handler and will be skipped:",
@@ -1007,6 +1061,23 @@ def main():
         completed_sources.append(f)
         archive_source(f, args.archive_dir)
 
+    # --- standalone images: direct Tesseract OCR, no rasterisation needed ---
+    for f in image_files:
+        file_started = time.monotonic()
+        out_path = output_for(f, ".txt")
+        if should_skip(out_path):
+            print(f"[skip] {f.name} already has output")
+            text = out_path.read_text(errors="replace")
+            label = out_path.name
+        else:
+            text = ocr_image(f, args.lang)
+            label = route_output(f, ".txt", text)
+            print(f"[done, OCR] {f.name} -> {label} ({len(text)} chars)"
+                  f" | time {format_duration(time.monotonic() - file_started)}")
+        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+        completed_sources.append(f)
+        archive_source(f, args.archive_dir)
+
     # --- PDFs ---
     pending_pdfs = []
     for pdf in pdf_files:
@@ -1026,7 +1097,7 @@ def main():
             continue
 
         use_native = False
-        if args.hybrid:
+        if not args.full_ocr:
             q = native_quality_for_file(pdf, pages)
             use_native = q >= args.quality_threshold
             print(f"[hybrid] {pdf.name}: native quality {q:.2f} -> "

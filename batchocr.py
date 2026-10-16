@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.2.5"
+BATCHOCR_VERSION = "1.2.6"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -184,6 +184,7 @@ import tempfile
 import time
 import glob
 import unicodedata
+import zipfile
 from pathlib import Path
 
 PDF_EXT = {".pdf"}
@@ -791,6 +792,34 @@ def libreoffice_extract(src_path: Path) -> str:
         return converted.read_text(errors="replace")
 
 
+def is_office_lock_file(p: Path) -> bool:
+    """Word, Excel and PowerPoint leave `~$name.docx` (a few bytes, no zip inside) while a document is open."""
+    return p.name.startswith("~$")
+
+
+def repair_office_zip(src: Path, dst: Path) -> int:
+    """Copy an Office zip with two faults of some generators (.NET Open XML SDK, PowerShell scripts) mended; return how
+    many parts changed. (1) A UTF-8 byte-order mark at the start of an XML part: PowerPoint opens it, pandoc's XML
+    reader refuses it. (2) Absolute relationship targets (Target="/ppt/slides/slide1.xml") in .rels parts: pandoc
+    looks for an entry named "/ppt/..." and fails with "Entry not found", so they are made relative to the part."""
+    fixed = 0
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data, name = zin.read(info), info.filename
+            if name.lower().endswith((".xml", ".rels")):
+                new = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+                if name.lower().endswith(".rels"):
+                    # the part a .rels file describes lives one folder up from "_rels/": base = that folder
+                    base = os.path.dirname(os.path.dirname(name))
+                    new = re.sub(rb'(Target=")/([^"]*)(")',
+                                 lambda m: m[1] + os.path.relpath(m[2].decode("utf8", "replace"), base or ".").encode() + m[3],
+                                 new)
+                if new != data:
+                    data, fixed = new, fixed + 1
+            zout.writestr(info.filename, data)
+    return fixed
+
+
 def office_convert(source_path: Path, md_file: Path, pandoc_target: str,
                    save_images: bool) -> tuple[Path, Path]:
     """Convert a PPTX/DOCX to Markdown at exactly md_file; return its Markdown/media paths."""
@@ -814,22 +843,38 @@ def office_convert(source_path: Path, md_file: Path, pandoc_target: str,
         "commonmark",
     ]
     last_err = ""
-    for target in targets:
-        result = subprocess.run(
-            [
-                "pandoc", str(source_path), "-f", source_format, "-t", target,
-                f"--extract-media={media_root}", "-o", str(md_file), "--wrap=none",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0:
-            return md_file, media_root
-        if "not supported" in result.stderr or "Unknown extension" in result.stderr:
-            last_err = result.stderr.strip()
-            continue
-        raise RuntimeError(f"Pandoc failed for {source_path.name}: {result.stderr.strip()}")
-    raise RuntimeError(f"All Pandoc targets failed for {source_path.name}: {last_err}")
+    pandoc_in, bom_tmp = source_path, None
+    try:
+        for target in targets:
+            while True:
+                result = subprocess.run(
+                    [
+                        "pandoc", str(pandoc_in), "-f", source_format, "-t", target,
+                        f"--extract-media={media_root}", "-o", str(md_file), "--wrap=none",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if (result.returncode != 0 and bom_tmp is None and zipfile.is_zipfile(source_path)
+                        and ("\\65279" in result.stderr or "Found content after root element" in result.stderr
+                             or "Entry not found: /" in result.stderr)):
+                    # a byte-order mark or absolute targets inside the Office file: convert a mended copy, retry this target
+                    bom_tmp = tempfile.TemporaryDirectory()
+                    pandoc_in = Path(bom_tmp.name) / source_path.name
+                    if repair_office_zip(source_path, pandoc_in):
+                        print(f"[fix] {source_path.name}: converted a mended copy (byte-order marks / absolute targets in its XML parts)", file=sys.stderr)
+                        continue
+                break
+            if result.returncode == 0:
+                return md_file, media_root
+            if "not supported" in result.stderr or "Unknown extension" in result.stderr:
+                last_err = result.stderr.strip()
+                continue
+            raise RuntimeError(f"Pandoc failed for {source_path.name}: {result.stderr.strip()}")
+        raise RuntimeError(f"All Pandoc targets failed for {source_path.name}: {last_err}")
+    finally:
+        if bom_tmp is not None:
+            bom_tmp.cleanup()
 
 
 def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
@@ -1404,6 +1449,13 @@ def main():
     for p in resolved_inputs:
         if not p.exists():
             sys.exit(f"Input path not found: {p}")
+    locks = [p for p in resolved_inputs if p.is_file() and is_office_lock_file(p)]
+    for p in locks:
+        print(f"[skip] {p.name}: Office lock file (left behind while the document is open), not a document",
+              file=sys.stderr)
+    resolved_inputs = [p for p in resolved_inputs if p not in locks]
+    if locks and not resolved_inputs:
+        sys.exit(0)
 
     # A single directory is batch mode. Anything else (one file, or several
     # files) never gets to silently swallow a positional "output" argument --
@@ -1571,7 +1623,7 @@ def main():
     if is_dir_mode:
         # Natural (numeric-aware) sort so a folder of page images -- page2.png,
         # page10.png, ... -- merges back together in the right page order.
-        all_files = sorted((p for p in input_path.iterdir() if p.is_file()), key=natural_sort_key)
+        all_files = sorted((p for p in input_path.iterdir() if p.is_file() and not is_office_lock_file(p)), key=natural_sort_key)
     elif single_file:
         all_files = [selected_file]
     else:

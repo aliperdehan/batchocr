@@ -2,6 +2,17 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.2.6 — 2026-10-16
+
+- **Office lock files are skipped.** `~$name.docx` (the few bytes Word leaves while a document is open) is no document:
+  it is ignored in a directory run and among explicit inputs, with a `[skip]` line. It used to stop the whole batch with
+  "couldn't unpack docx container".
+- **Office files from some generators now convert.** On the pandoc errors "Found content after root element ... \65279"
+  and "Entry not found: /...", batchocr converts a mended copy and prints `[fix]`: a UTF-8 byte-order mark at the start of
+  XML parts is removed, and absolute relationship targets in `.rels` parts are made relative (`repair_office_zip`).
+  Tests: `tests/test_office.py`.
+- Known: a deck mended this way can still come out as empty slides (see CLAUDE.md, known gaps for Office files).
+
 ## 1.2.5 — 2026-10-08
 
 - **Plain text to Markdown**: `batchocr notes.txt --to md` writes `notes.md` with headings (capitals, `1.2 Title`,

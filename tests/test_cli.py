@@ -232,3 +232,23 @@ class CliTests(CliFixture):
         self.assertLess(result.stdout.index(before), result.stdout.index(caption))
         self.assertLess(result.stdout.index(caption), result.stdout.index(after))
         self.assertLess(result.stdout.index(after), result.stdout.index(right))
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_wrapped_figure_caption_is_one_paragraph(self):
+        pdf = self.work / "wrapped.pdf"
+        title = "FIGURE 1. A diagram of the observation"
+        continuation = "with the remaining experimental details."
+        last_line = "Labels identify each measurement."
+        after = "A separate body paragraph after the figure."
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_text((60, 60), "A body paragraph before the figure.", fontsize=10)
+            page.insert_text((60, 320), after, fontsize=10)
+            add_figure(page)
+            page.insert_text((60, 230), title, fontsize=12)
+            page.insert_text((60, 250), continuation, fontsize=12)
+            page.insert_text((60, 270), last_line, fontsize=12)
+            document.save(pdf)
+        result = self.cli(pdf, "--to", "md", "--ocr", "off", "--stdout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"\n\n{title} {continuation} {last_line}\n\n{after}", result.stdout)

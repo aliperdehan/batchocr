@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.6"
+BATCHOCR_VERSION = "1.3.7"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -192,6 +192,7 @@ import glob
 import unicodedata
 import zipfile
 from contextlib import ExitStack
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -1200,12 +1201,45 @@ def overlaps_horizontally(a, b):
     return a[0] < b[2] and b[0] < a[2]
 
 
+def is_figure_caption(block):
+    return bool(block.lines and FIGURE_CAPTION.match(block.lines[0].text()))
+
+
+def join_figure_caption_blocks(page):
+    """Collect close, same-size continuation lines into the caption's first block."""
+    if not any(is_figure_caption(block) for block in page.blocks):
+        return
+
+    positioned = [(block_bbox(block), i, block) for i, block in enumerate(page.blocks)]
+    positioned = sorted((entry for entry in positioned if entry[0]),
+                        key=lambda entry: (entry[0][1], entry[0][0]))
+    joined = set()
+    for anchor, caption_index, caption in positioned:
+        if not is_figure_caption(caption):
+            continue
+        for box, i, block in positioned:
+            if i == caption_index or i in joined:
+                continue
+            tail = caption.lines[-1]
+            if not hasattr(tail, "bbox") or box[1] < tail.bbox[3]:
+                continue
+            if box[1] - tail.bbox[3] > tail.bbox[3] - tail.bbox[1]:
+                break
+            if not overlaps_horizontally(anchor, box):
+                continue
+            if is_figure_caption(block) or tail.spans[-1].size != block.lines[0].spans[0].size:
+                break
+            caption.lines.extend(block.lines)
+            joined.add(i)
+    page.blocks = [block for i, block in enumerate(page.blocks) if i not in joined]
+
+
 def order_figure_captions(page):
     """Place caption blocks using their coordinates and keep body blocks in stream order."""
     body, captions = [], []
     for block in page.blocks:
         box = block_bbox(block)
-        if box and block.lines and FIGURE_CAPTION.match(block.lines[0].text()):
+        if box and is_figure_caption(block):
             captions.append((block, box, len(body)))
         else:
             body.append((block, box))
@@ -1269,19 +1303,35 @@ def render_page_guarded(base_page, body_size, options, render_document, verbose=
     rendering when the output no longer contains the page's letters and digits. A page
     never loses text to a detector: the least-changed attempt wins."""
     import copy
+    from dataclasses import replace
     from m1ck4_pdfmd import transform as T
+    from m1ck4_pdfmd.models import PageText
 
+    sections = [(caption, PageText(blocks=list(blocks)))
+                for caption, blocks in groupby(base_page.blocks, key=is_figure_caption)]
+    caption_options = replace(options, caps_to_headings=False, heading_size_ratio=float("inf"))
     want = _page_letters(base_page)
     total = sum(want.values()) or 1
     best = None
     for stage, (tables, math) in enumerate(((True, True), (True, False), (False, False))):
-        page = copy.deepcopy(base_page)
-        if tables:
-            page = T.annotate_tables([page])[0]
-            prune_prose_tables(page)
-        if math:
-            T.annotate_math_on_page(page)
-        md = render_document([page], options, body_sizes=[body_size])
+        parts = []
+        for caption, section in sections:
+            page = copy.deepcopy(section)
+            if caption:
+                for block in page.blocks:
+                    for line in block.lines:
+                        line.spans[-1].text = line.spans[-1].text.rstrip()
+            else:
+                if tables:
+                    page = T.annotate_tables([page])[0]
+                    prune_prose_tables(page)
+                if math:
+                    T.annotate_math_on_page(page)
+            part = render_document([page], caption_options if caption else options,
+                                   body_sizes=[body_size]).strip()
+            if part:
+                parts.append(part)
+        md = "\n\n".join(parts) + "\n"
         diff = sum(((want - _letters(md)) + (_letters(md) - want)).values()) / total
         if best is None or diff < best[0]:
             best = (diff, md, stage)
@@ -1324,6 +1374,7 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
             shown = "; ".join(dict.fromkeys(removed[:4]))
             print(f"[md] removed {len(removed)} running header/footer/page-number line(s), e.g. {shown!r}")
     for page in pages:
+        join_figure_caption_blocks(page)
         order_figure_captions(page)
     dehyphenate(pages)
     pages = T.merge_bullet_lines(pages)
@@ -1380,7 +1431,6 @@ def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
         env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath)}
     pages_arg = []
     if page_numbers is not None:
-        from itertools import groupby
         spans = []
         for _, group in groupby(enumerate(page_numbers), key=lambda item: item[1] - item[0]):
             run = [number for _, number in group]

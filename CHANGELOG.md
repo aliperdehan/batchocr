@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.7 — 2026-12-01
+
+- **Render a wrapped figure caption as one paragraph.** PDFs can store each caption line in a separate block.
+  Markdown joins adjacent continuation blocks of the same size and renders the caption as prose between body
+  paragraphs. The generated PDF test checks a three-line caption and the paragraph that follows it.
+
 ## 1.3.6 — 2026-12-01
 
 - **Keep PDF figure captions in page order.** Captions stored after the body used to appear at the end of the page.

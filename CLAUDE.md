@@ -73,7 +73,6 @@ Open by design or not yet done; check here before "fixing" any of them.
 - The OCR cross-check costs about 1 s per PDF in batch runs (`--no-ocr-check`).
   Its 0.30 overlap threshold came from 15 genuine typed samples (lowest 0.52)
   plus one synthetic garbage layer; a larger corpus could move it.
-- A caption wrapped over several lines can become one paragraph per line (TODO.md).
 - Soft hyphens survive in Markdown (TODO.md).
 
 Not verified: Linux/Windows, Python 3.10/3.11 (tested on 3.12 and 3.14), the

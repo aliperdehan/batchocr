@@ -5,10 +5,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- [ ] `--tesseract-path FILE`: run exactly this Tesseract program wherever batchocr runs `tesseract` (one helper that every
-  call uses, plus the language-list check). Today the program is found by its bare name `tesseract`, so a copy named
-  `tesseract-5` is silently ignored and the system's Tesseract runs instead. A file that is not executable is an error with
-  a message, never a silent fallback. pdfmd forwards its own `--tesseract-path` to it.
 - [ ] `--pages 1,3,5-8`: only these pages of a PDF, in text and Markdown mode (a page number out of range is an error that
   names the range).
 - [ ] Standard input: `-` as the input reads one document from stdin and writes to stdout (the format is sniffed, or

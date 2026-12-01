@@ -122,6 +122,9 @@ With several inputs, `-o` is always treated as a folder unless you add
 
 ### Tuning OCR
 
+Use `--tesseract-path FILE` to select a Tesseract executable. Relative paths start in the
+current directory. The default is `tesseract` on PATH. A missing or non-executable file exits with status 2.
+
 ```sh
 batchocr inbox/ --quality-threshold 0.85   # OCR more readily (default 0.75)
 batchocr inbox/ --no-ocr-check             # skip the sampled-page OCR cross-check (faster)

@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.2.6"
+BATCHOCR_VERSION = "1.3.0"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -277,23 +277,35 @@ def install_hint(missing: list) -> str:
     return "\n".join(f"  macOS: {brew}   Linux: sudo {apt}" for brew, apt in lines)
 
 
-def check_pdf_tools():
+def tesseract_program(path: Path | None = None) -> str | None:
+    """Resolve the explicit executable or find Tesseract on PATH."""
+    if path is None:
+        return shutil.which("tesseract")
+    path = path.expanduser().resolve()
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError(f"{path} is missing or is not an executable file")
+    return str(path)
+
+
+def check_pdf_tools(tesseract: str | None):
     """Hard requirement, checked only once we know the run actually has PDFs."""
-    needed = ["pdfinfo", "pdftoppm", "pdftotext", "tesseract"]
+    needed = ["pdfinfo", "pdftoppm", "pdftotext"]
     missing = [t for t in needed if shutil.which(t) is None]
+    if tesseract is None:
+        missing.append("tesseract")
     if missing:
         sys.exit(f"Missing required tools: {', '.join(missing)}.\n{install_hint(missing)}")
 
 
-def check_image_tools():
+def check_image_tools(tesseract: str | None):
     """Hard requirement, checked only once we know the run actually has images."""
-    if shutil.which("tesseract") is None:
+    if tesseract is None:
         sys.exit(f"Missing required tool: tesseract.\n{install_hint(['tesseract'])}")
 
 
-def check_ocr_languages(lang: str):
+def check_ocr_languages(lang: str, tesseract: str):
     """Tesseract returns nothing for a language pack it lacks; say so instead of writing empty files."""
-    result = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True)
+    result = subprocess.run([tesseract, "--list-langs"], capture_output=True, text=True)
     have = {l.strip() for l in result.stdout.splitlines()[1:]} if result.returncode == 0 else None
     if have is None:
         return
@@ -563,7 +575,8 @@ def native_pages(pdf_path: Path, layout: bool = False) -> list[str]:
 
 
 def plan_native_pages(pdf_path: Path, page_texts: list[str], threshold: float,
-                      lang: str, tmp_root: Path, crosscheck: bool = True) -> tuple[dict, str]:
+                      lang: str, tmp_root: Path, crosscheck: bool = True,
+                      tesseract: str | None = None) -> tuple[dict, str]:
     """Decide per page whether the native text layer can be trusted. Returns
     ({page_number: text} for the pages that keep it, a one-line explanation).
     Pages scoring under the threshold, or with no text, are left out (-> OCR).
@@ -577,7 +590,8 @@ def plan_native_pages(pdf_path: Path, page_texts: list[str], threshold: float,
     if keep and crosscheck:
         sample = min(keep, key=lambda pn: (scores[pn], abs(pn - len(scores) // 2)))
         try:
-            overlap = word_overlap(keep[sample], ocr_one_page(pdf_path, sample, 150, lang, tmp_root))
+            overlap = word_overlap(keep[sample], ocr_one_page(
+                pdf_path, sample, 150, lang, tmp_root, tesseract=tesseract))
         except Exception:
             overlap = 1.0
         if overlap < OCR_CHECK_MIN_OVERLAP:
@@ -595,7 +609,7 @@ def format_page_list(pages: list[int], limit: int = 12) -> str:
 
 
 def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str, tmp_root: Path,
-                 tsv: bool = False) -> str:
+                 tsv: bool = False, tesseract: str | None = None) -> str:
     # tmp_root is a run-wide scratch directory owned by the parent process, so
     # that a forcibly-terminated worker (Ctrl-C) still gets its leftovers
     # swept up by the parent's cleanup instead of orphaning files in /tmp.
@@ -615,7 +629,7 @@ def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str, tmp_root: P
         if not imgs:
             return ""
         result = subprocess.run(
-            ["tesseract", str(imgs[0]), "stdout", "-l", lang] + (["tsv"] if tsv else []),
+            [tesseract or tesseract_program(), str(imgs[0]), "stdout", "-l", lang] + (["tsv"] if tsv else []),
             capture_output=True,
             text=True,
         )
@@ -661,10 +675,10 @@ def assemble_pages(pdf_path: Path, texts: dict[int, str], page_markers: bool = T
     )
 
 
-def ocr_image(image_path: Path, lang: str) -> str:
+def ocr_image(image_path: Path, lang: str, tesseract: str) -> str:
     """OCR a single standalone image file directly (no rasterisation needed)."""
     result = subprocess.run(
-        ["tesseract", str(image_path), "stdout", "-l", lang],
+        [tesseract, str(image_path), "stdout", "-l", lang],
         capture_output=True,
         text=True,
     )
@@ -878,9 +892,10 @@ def office_convert(source_path: Path, md_file: Path, pandoc_target: str,
 
 
 def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
-                      source_name: str, langs: str, report_path: Path | None) -> int:
+                      source_name: str, langs: str, report_path: Path | None,
+                      tesseract: str | None) -> int:
     """OCR extracted Office images and place each result below its image."""
-    if shutil.which("tesseract") is None:
+    if tesseract is None:
         print("[warn] tesseract not found; Office image OCR skipped", file=sys.stderr)
         return 0
 
@@ -893,7 +908,7 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
             if image.stat().st_size < 1024:
                 continue
             result = subprocess.run(
-                ["tesseract", str(image), "stdout", "-l", langs, "--psm", "6"],
+                [tesseract, str(image), "stdout", "-l", langs, "--psm", "6"],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -940,11 +955,11 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
 
 def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
                    save_images: bool, do_ocr: bool, langs: str,
-                   report_path: Path | None) -> tuple[Path, int]:
+                   report_path: Path | None, tesseract: str | None) -> tuple[Path, int]:
     md_file, media_root = office_convert(source_path, md_file_target, pandoc_target, save_images)
     try:
         image_count = office_inline_ocr(
-            md_file, media_root, md_file.parent, source_path.name, langs, report_path
+            md_file, media_root, md_file.parent, source_path.name, langs, report_path, tesseract
         ) if do_ocr else 0
         return md_file, image_count
     finally:
@@ -1262,14 +1277,24 @@ def markdown_stats(md: str) -> str:
     return f"{words} words, {headings} headings, {tables} tables, {items} list items"
 
 
-def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path) -> Path:
+def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
+                 tesseract: str | None = None) -> Path:
     """Run OCRmyPDF over the whole PDF and return the OCRed copy (its text layer is then read natively)."""
     exe = shutil.which("ocrmypdf")
     if exe is None:
         raise RuntimeError("--ocr ocrmypdf needs ocrmypdf (brew install ocrmypdf, or pipx install ocrmypdf)")
     out = tmp_root / f"{pdf_path.stem}.ocr.pdf"
+    env = None
+    if tesseract is not None:
+        # OCRmyPDF finds its Tesseract by name on PATH.
+        bin_dir = tmp_root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        command = bin_dir / "tesseract"
+        if not command.exists():
+            command.symlink_to(tesseract)
+        env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath)}
     result = subprocess.run([exe, "--force-ocr", "-l", lang, str(pdf_path), str(out)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=env)
     if result.returncode != 0 or not out.exists():
         lines = (result.stderr or result.stdout).strip().splitlines()
         raise RuntimeError(f"ocrmypdf failed: {lines[-1] if lines else 'no output'}")
@@ -1345,6 +1370,8 @@ def main():
                      help="OCR rasterisation DPI (default 300)")
     ap.add_argument("--lang", default="eng",
                      help="tesseract language(s), e.g. eng+rus for a mixed English/Russian document")
+    ap.add_argument("--tesseract-path", type=Path, metavar="FILE",
+                     help="use this executable for Tesseract (default: tesseract on PATH)")
     ap.add_argument("-H", "--hybrid", action="store_true",
                      help="hybrid PDF text extraction is on by default; this flag is kept only "
                           "for backward compatibility and does nothing extra (-H since -h is "
@@ -1428,6 +1455,10 @@ def main():
     ap.add_argument("--pandoc-to", default="markdown+tex_math_dollars",
                      help="preferred Pandoc target for PPTX/DOCX")
     args = ap.parse_args()
+    try:
+        tesseract = tesseract_program(args.tesseract_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        ap.error(f"--tesseract-path: {exc}")
     md_mode = args.to == "md"
     failed_files = []
     if args.stdout and args.output is not None:
@@ -1655,11 +1686,11 @@ def main():
             engine_for.get(f.suffix.lower()) == "libreoffice" for f in office_files),
     )
     if pdf_files:
-        check_pdf_tools()
+        check_pdf_tools(tesseract)
     if image_files:
-        check_image_tools()
+        check_image_tools(tesseract)
     if pdf_files or image_files:
-        check_ocr_languages(args.lang)
+        check_ocr_languages(args.lang, tesseract)
 
     if other_files:
         print(f"[warn] {len(other_files)} file(s) have no registered handler and will be skipped:",
@@ -1770,14 +1801,14 @@ def main():
                 with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
                     scratch_md, image_count = process_office(
                         f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
-                        not args.no_office_ocr, args.lang, report_path,
+                        not args.no_office_ocr, args.lang, report_path, tesseract,
                     )
                     text = scratch_md.read_text(errors="replace")
                 label = route_output(f, ".md", text)
             else:
                 out_path, image_count = process_office(
                     f, out_path, args.pandoc_to, args.save_images,
-                    not args.no_office_ocr, args.lang, report_path,
+                    not args.no_office_ocr, args.lang, report_path, tesseract,
                 )
                 text = out_path.read_text(errors="replace")
                 label = out_path.name
@@ -1838,7 +1869,7 @@ def main():
             text = out_path.read_text(errors="replace")
             label = out_path.name
         else:
-            text = ocr_image(f, args.lang)
+            text = ocr_image(f, args.lang, tesseract)
             label = route_output(f, ".txt", text)
             print(f"[done, OCR] {f.name} -> {label} ({len(text)} chars)"
                   f" | time {format_duration(time.monotonic() - file_started)}")
@@ -1906,7 +1937,8 @@ def main():
         keep, src = {}, pdf
         if args.ocr == "ocrmypdf":
             try:
-                src = run_ocrmypdf(pdf, args.lang, run_tmp_root)
+                src = run_ocrmypdf(pdf, args.lang, run_tmp_root,
+                                   tesseract if args.tesseract_path is not None else None)
             except RuntimeError as exc:
                 print(f"[warn] {pdf.name}: {exc}; skipped", file=sys.stderr)
                 failed_files.append(pdf)
@@ -1921,7 +1953,7 @@ def main():
         elif not (args.full_ocr or args.ocr == "tesseract"):
             keep, note = plan_native_pages(
                 pdf, native_pages(pdf, layout=args.layout)[:pages], args.quality_threshold,
-                args.lang, run_tmp_root, crosscheck=not args.no_ocr_check,
+                args.lang, run_tmp_root, crosscheck=not args.no_ocr_check, tesseract=tesseract,
             )
             print(f"[hybrid] {pdf.name}: {note}")
         ocr_pages = [p for p in range(1, pages + 1) if p not in keep]
@@ -1955,7 +1987,7 @@ def main():
         file_started = {pdf: batch_started for pdf in pending_counts}
         ex = cf.ProcessPoolExecutor(max_workers=args.jobs)
         future_map = {
-            ex.submit(ocr_one_page, pdf, p, args.dpi, args.lang, run_tmp_root, md_mode): (pdf, p)
+            ex.submit(ocr_one_page, pdf, p, args.dpi, args.lang, run_tmp_root, md_mode, tesseract): (pdf, p)
             for pdf, p, _ in tasks
         }
         try:

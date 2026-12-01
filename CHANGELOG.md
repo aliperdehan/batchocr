@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.0 — 2026-12-01
+
+- **Select the Tesseract executable with `--tesseract-path FILE`.** Previously OCR always used the program on PATH.
+  Relative filenames resolve from the current directory. An invalid executable exits with status 2.
+  The CLI test checks language discovery, image OCR and invalid paths with a generated executable.
+
 ## 1.2.6 — 2026-10-16
 
 - **Office lock files are skipped.** `~$name.docx` (the few bytes Word leaves while a document is open) is no document:

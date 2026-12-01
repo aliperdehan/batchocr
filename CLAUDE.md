@@ -81,11 +81,6 @@ mode (only a 447-page native book with 4 OCR pages), `--export-images` on CMYK
 images, and any hand-transcribed ground truth for scans.
 
 ## Known gaps (Office files, as of 1.2.6)
-- A .pptx written by a generator (Open XML SDK / script: byte-order marks in the XML, absolute `.rels` targets, no
-  usual layouts) now opens in pandoc after the mended-copy retry, but can come out as `## Slide N` headings with no
-  text although the slide XML holds `<a:t>` runs (seen on `food_waste_topic_proposal_expanded_delivery.pptx`, ASC200).
-  Idea: when the Markdown has far fewer letters than the slide XML's `<a:t>` text, fall back to reading `<a:t>` per
-  slide (and notes) straight from the zip. Not built.
 - pptx/docx output is `.md`, pdf output `.txt` (same stem): two sources with one stem in one folder overwrite each other.
 
 ## Benchmark harness (intentionally outside the repo)

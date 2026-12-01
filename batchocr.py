@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.9"
+BATCHOCR_VERSION = "1.3.10"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -182,6 +182,7 @@ import http.client
 import io
 import math
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -191,6 +192,7 @@ import time
 import glob
 import unicodedata
 import zipfile
+import xml.etree.ElementTree as ET
 from contextlib import ExitStack
 from itertools import groupby
 from pathlib import Path
@@ -986,12 +988,90 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
     return len(ocr_results)
 
 
+def pptx_fallback(source: Path, markdown: str, ratio: float) -> tuple[str, bool]:
+    """Recover short slides from their XML, preserving the other Pandoc slides."""
+    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    rel_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+    def relationships(archive, part):
+        folder, name = posixpath.split(part)
+        rels = posixpath.join(folder, "_rels", name + ".rels")
+        try:
+            root = ET.fromstring(archive.read(rels))
+        except KeyError:
+            return []
+        return [(r.get("Id"), r.get("Type", ""),
+                 posixpath.normpath(posixpath.join(folder, r.get("Target", ""))).lstrip("/"))
+                for r in root if r.get("TargetMode") != "External"]
+
+    def paragraphs(archive, part):
+        root = ET.fromstring(archive.read(part))
+        return ["".join(t.text or "" for t in p.iter(drawing + "t"))
+                for p in root.iter(drawing + "p") if any(t.text for t in p.iter(drawing + "t"))] or [
+                    t.text for t in root.iter(drawing + "t") if t.text]
+
+    def letters(text):
+        return sum(c.isalpha() for c in text)
+
+    try:
+        with zipfile.ZipFile(source) as archive:
+            presentation = "ppt/presentation.xml"
+            rels = {ident: target for ident, _, target in relationships(archive, presentation)}
+            root = ET.fromstring(archive.read(presentation))
+            slide_ids = root.findall(".//{http://schemas.openxmlformats.org/presentationml/2006/main}sldId")
+            slides = []
+            for slide_id in slide_ids:
+                part = rels[slide_id.attrib[rel_ns + "id"]]
+                text = paragraphs(archive, part)
+                notes = []
+                for _, kind, target in relationships(archive, part):
+                    if kind.endswith("/notesSlide"):
+                        notes.extend(paragraphs(archive, target))
+                slides.append((text, notes))
+    except (KeyError, ValueError, ET.ParseError, zipfile.BadZipFile):
+        return markdown, False
+
+    # Pandoc renders each slide as a heading. Only align when the boundaries are
+    # unambiguous; otherwise retain its output rather than attach text to the wrong slide.
+    headings = list(re.finditer(r"(?m)^#{1,2} [^\n]*$", markdown))
+    if len(headings) != len(slides):
+        return markdown, False
+    sections = [markdown[m.start():headings[i + 1].start() if i + 1 < len(headings) else len(markdown)]
+                for i, m in enumerate(headings)]
+    slide_letters = sum(letters(" ".join(text)) for text, _ in slides)
+    def section_letters(section):
+        heading, _, body = section.partition("\n")
+        title = re.sub(r"^#{1,2}\s+|\s*\{#[^}]+\}\s*$", "", heading)
+        if re.fullmatch(r"Slide\s+\d+", title, re.IGNORECASE):
+            title = ""
+        return letters(title + body)
+
+    body_letters = sum(section_letters(section) for section in sections)
+    if not slide_letters or body_letters >= ratio * slide_letters:
+        return markdown, False
+    changed = False
+    for i, (text, notes) in enumerate(slides):
+        heading, _, body = sections[i].partition("\n")
+        if section_letters(sections[i]) < ratio * letters(" ".join(text)):
+            # Retain extracted image references for the existing image OCR stage.
+            images = [line for line in body.splitlines() if "![" in line]
+            sections[i] = heading + "\n\n" + "\n\n".join(text + notes + images) + "\n\n"
+            changed = True
+    return markdown[:headings[0].start()] + "".join(sections), changed
+
+
 def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
                    save_images: bool, do_ocr: bool, langs: str,
                    report_path: Path | None, tesseract: str | None,
-                   markdown_mode: bool = False) -> tuple[Path, int]:
+                   markdown_mode: bool = False, pptx_text_ratio: float = 0.5) -> tuple[Path, int]:
     md_file, media_root = office_convert(source_path, md_file_target, pandoc_target, save_images)
     try:
+        if source_path.suffix.lower() == ".pptx":
+            markdown = md_file.read_text(encoding="utf-8")
+            recovered, used = pptx_fallback(source_path, markdown, pptx_text_ratio)
+            if used:
+                md_file.write_text(recovered, encoding="utf-8")
+                print(f"[fix] {source_path.name}: used PPTX slide XML text fallback")
         image_count = office_inline_ocr(
             md_file, media_root, md_file.parent, source_path.name, langs, report_path, tesseract
         ) if do_ocr else 0
@@ -1760,12 +1840,16 @@ def main():
                      help="also write a separate Office OCR report; without a path, use meta_dir/<stem>_images_ocr.md")
     ap.add_argument("--pandoc-to", default="markdown+tex_math_dollars",
                      help="preferred Pandoc target for PPTX/DOCX")
+    ap.add_argument("--pptx-text-ratio", type=float, default=0.5, metavar="RATIO",
+                     help="PPTX XML text fallback ratio (default: 0.5; 0 disables)")
     args = ap.parse_args()
     with ExitStack() as input_resources:
         run(args, ap, input_resources)
 
 
 def run(args, ap, input_resources):
+    if not math.isfinite(args.pptx_text_ratio) or not 0 <= args.pptx_text_ratio <= 1:
+        ap.error("--pptx-text-ratio must be between 0 and 1")
     run_started = time.monotonic()
     try:
         tesseract = tesseract_program(args.tesseract_path)
@@ -2248,14 +2332,14 @@ def run(args, ap, input_resources):
                     with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
                         scratch_md, image_count = process_office(
                             f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
-                            not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
+                            not args.no_office_ocr, args.lang, report_path, tesseract, md_mode, args.pptx_text_ratio,
                         )
                         text = scratch_md.read_text(errors="replace")
                     label = route_output(f, ".md", text)
                 else:
                     out_path, image_count = process_office(
                         f, out_path, args.pandoc_to, args.save_images,
-                        not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
+                        not args.no_office_ocr, args.lang, report_path, tesseract, md_mode, args.pptx_text_ratio,
                     )
                     text = out_path.read_text(errors="replace")
                     label = out_path.name

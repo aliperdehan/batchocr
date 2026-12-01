@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.10 — 2026-12-02
+
+- **Recover missing PowerPoint slide text.** When Pandoc returns too little text, short slides
+  are recovered from their XML with their notes. `--pptx-text-ratio` sets the letter ratio
+  (default 0.5; 0 disables the fallback). The output log reports when recovery is used.
+  A synthetic presentation tests slide order, notes and preservation of a complete slide.
+
 ## 1.3.9 — 2026-12-02
 
 - **Continue a batch after a file fails.** Conversion failures no longer stop later files.

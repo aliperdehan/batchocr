@@ -23,6 +23,13 @@ entry in the same commit, following the pattern pdfmd uses. History before
 1.1.0 is not tracked and should not be backfilled: reconstructing intent from
 old backup diffs alone is unreliable.
 
+**Releasing:** a release is the commit that bumps `BATCHOCR_VERSION` and adds its changelog entry, followed by an
+annotated tag `vX.Y.Z` on that commit, made at once (not weeks later), then `git push origin main vX.Y.Z`; a push needs the
+author's go. pdfmd installs batchocr from that tag (`BATCHOCR_TAG` in pdfmd's `lib/pdfmd_routing/__init__.py`), so the tag
+must be on GitHub before pdfmd raises its own; pdfmd then gets a commit of its own (the tag, the options it forwards,
+its docs). Open work is in `TODO.md`. A new minor (`1.N.0`) opens a line of work only when the author says; every later
+change in that line is a patch (+0.0.1), with its own entry.
+
 **Verify through the real command**, on real input files, not only
 synthetic snippets.
 
@@ -66,6 +73,8 @@ Open by design or not yet done; check here before "fixing" any of them.
 - The OCR cross-check costs about 1 s per PDF in batch runs (`--no-ocr-check`).
   Its 0.30 overlap threshold came from 15 genuine typed samples (lowest 0.52)
   plus one synthetic garbage layer; a larger corpus could move it.
+- Markdown, seen in a comparison with pymupdf4llm (2026-10-11): figure captions come out after the page's body text, not
+  in page order; a caption wrapped over several lines becomes one paragraph per line; soft hyphens survive. Open (TODO.md).
 
 Not verified: Linux/Windows, Python 3.10/3.11 (tested on 3.12 and 3.14), the
 apt package names, password-protected PDFs (not prompted for; they fail with a

@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.8 — 2026-12-01
+
+- **Remove soft hyphens from Markdown.** Discretionary U+00AD marks survived conversion, and wrapped
+  words could be split. Markdown removes the marks and joins words at the original soft wrap.
+  CLI tests use PDF and text fixtures and verify that plain-text output still preserves U+00AD.
+
 ## 1.3.7 — 2026-12-01
 
 - **Render a wrapped figure caption as one paragraph.** PDFs can store each caption line in a separate block.

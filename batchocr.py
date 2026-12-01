@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.7"
+BATCHOCR_VERSION = "1.3.8"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -988,12 +988,18 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
 
 def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
                    save_images: bool, do_ocr: bool, langs: str,
-                   report_path: Path | None, tesseract: str | None) -> tuple[Path, int]:
+                   report_path: Path | None, tesseract: str | None,
+                   markdown_mode: bool = False) -> tuple[Path, int]:
     md_file, media_root = office_convert(source_path, md_file_target, pandoc_target, save_images)
     try:
         image_count = office_inline_ocr(
             md_file, media_root, md_file.parent, source_path.name, langs, report_path, tesseract
         ) if do_ocr else 0
+        if markdown_mode:
+            markdown = md_file.read_text(encoding="utf-8")
+            cleaned = remove_soft_hyphens(markdown)
+            if cleaned != markdown:
+                md_file.write_text(cleaned, encoding="utf-8")
         return md_file, image_count
     finally:
         if not save_images:
@@ -1002,6 +1008,7 @@ def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
 
 LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
              "ﬅ": "st", "ﬆ": "st"}
+SOFT_HYPHEN = "\u00ad"
 FIGURE_CAPTION = re.compile(
     r"^\s*fig(?:ure)?\.?\s+\d+(?:[.-]\d+)*(?:[a-z]\b)?"
     r"(?:\s*[.:–—)\-]|\s+(?=(?-i:[A-Z]))|\s*$)", re.IGNORECASE,
@@ -1131,6 +1138,62 @@ def strip_running_edges(pages):
             ]
             page.blocks = [b for b in page.blocks if b.lines]
     return pages, removed
+
+
+def remove_soft_hyphens(text: str) -> str:
+    """Remove discretionary hyphens and join a word across a single newline."""
+    return re.sub(r"(?<=\w)\u00ad[ \t]*\r?\n[ \t]*(?=\w)", "", text).replace(SOFT_HYPHEN, "")
+
+
+def join_soft_wrapped_line(previous, line):
+    """Join the continued word using its original starting style."""
+    if not re.search(r"\w\u00ad$", previous.text().rstrip()):
+        return False
+    text = line.text()
+    trimmed = text.lstrip()
+    word = re.match(r"[\w\u00ad]+", trimmed)
+    if not word:
+        return False
+
+    while previous.spans and not previous.spans[-1].text.strip():
+        previous.spans.pop()
+    tail = previous.spans[-1]
+    tail.text = tail.text.rstrip()[:-1] + word[0]
+    consumed = len(text) - len(trimmed) + word.end()
+    for span in line.spans:
+        if consumed >= len(span.text):
+            consumed -= len(span.text)
+        else:
+            span.text = span.text[consumed:]
+            consumed = 0
+            previous.spans.append(span)
+    return True
+
+
+def clean_pdf_soft_hyphens(page):
+    """Rejoin soft-wrapped words before rendering loses the original line breaks."""
+    blocks = []
+    for block in page.blocks:
+        if blocks and blocks[-1].lines and block.lines:
+            previous, following = blocks[-1].lines[-1], block.lines[0]
+            a, b = getattr(previous, "bbox", None), getattr(following, "bbox", None)
+            if (a and b and overlaps_horizontally(a, b)
+                    and 0 <= b[1] - a[3] <= a[3] - a[1]
+                    and join_soft_wrapped_line(previous, following)):
+                blocks[-1].lines.extend(block.lines[1:])
+                continue
+        blocks.append(block)
+
+    page.blocks = blocks
+    for block in blocks:
+        lines = []
+        for line in block.lines:
+            if not lines or not join_soft_wrapped_line(lines[-1], line):
+                lines.append(line)
+        block.lines = lines
+        for line in lines:
+            for span in line.spans:
+                span.text = span.text.replace(SOFT_HYPHEN, "")
 
 
 def dehyphenate(pages) -> int:
@@ -1376,6 +1439,7 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
     for page in pages:
         join_figure_caption_blocks(page)
         order_figure_captions(page)
+        clean_pdf_soft_hyphens(page)
     dehyphenate(pages)
     pages = T.merge_bullet_lines(pages)
     body_sizes = T.estimate_body_size(pages)
@@ -1395,7 +1459,7 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
     text = re.sub(r"\n{3,}", "\n\n", "\n\n".join(p for p in parts if p)).strip() + "\n"
     if provenance:
         text += f"\n{PROVENANCE_COMMENT}\n"
-    return text, {"pages": len(pages), "ocr_pages": len(ocr_tsv), "simplified": simplified,
+    return remove_soft_hyphens(text), {"pages": len(pages), "ocr_pages": len(ocr_tsv), "simplified": simplified,
                   "removed_lines": len(removed)}
 
 
@@ -2158,14 +2222,14 @@ def run(args, ap, input_resources):
                 with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
                     scratch_md, image_count = process_office(
                         f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
-                        not args.no_office_ocr, args.lang, report_path, tesseract,
+                        not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
                     )
                     text = scratch_md.read_text(errors="replace")
                 label = route_output(f, ".md", text)
             else:
                 out_path, image_count = process_office(
                     f, out_path, args.pandoc_to, args.save_images,
-                    not args.no_office_ocr, args.lang, report_path, tesseract,
+                    not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
                 )
                 text = out_path.read_text(errors="replace")
                 label = out_path.name
@@ -2188,7 +2252,8 @@ def run(args, ap, input_resources):
                 label = out_path.name
             else:
                 import batchocr_txt
-                result = batchocr_txt.convert(f.read_text(errors="replace"), args.txt_structure)
+                source_text = remove_soft_hyphens(f.read_text(errors="replace"))
+                result = batchocr_txt.convert(source_text, args.txt_structure)
                 text = result.markdown + ("" if args.no_provenance else f"\n{PROVENANCE_COMMENT}\n")
                 for reason in result.reasons:
                     print(f"[md] {f.name}: {reason}")

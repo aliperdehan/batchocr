@@ -5,8 +5,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- [ ] Markdown: soft hyphens (U+00AD) survive into the output and break words ("contradi- ções").
-
 ## Not in the 1.3 line
 
 - A local vision model for describing images: opt-in only, generated text labelled as generated, the default path stays

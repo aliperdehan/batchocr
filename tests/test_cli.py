@@ -252,3 +252,36 @@ class CliTests(CliFixture):
         result = self.cli(pdf, "--to", "md", "--ocr", "off", "--stdout")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"\n\n{title} {continuation} {last_line}\n\n{after}", result.stdout)
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_pdf_markdown_soft_hyphens(self):
+        pdf = self.work / "soft.pdf"
+        with pymupdf.open() as document:
+            page = document.new_page()
+            # Embed the built-in font to preserve U+00AD in the PDF's ToUnicode map.
+            page.insert_font(fontname="FixtureFont", fontbuffer=pymupdf.Font("helv").buffer)
+            page.insert_text((60, 60), "A discre\u00adtionary mark and a well-known term.",
+                             fontname="FixtureFont", fontsize=12)
+            page.insert_text((60, 120), "An inter\u00ad", fontname="FixtureFont", fontsize=12)
+            page.insert_text((60, 140), "national example.", fontname="hebi", fontsize=12)
+            document.save(pdf)
+        result = self.cli(pdf, "--to", "md", "--ocr", "off", "--stdout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("\u00ad", result.stdout)
+        self.assertIn("A discretionary mark and a well-known term.", result.stdout)
+        self.assertIn("An international", result.stdout)
+        result = self.cli(pdf, "--ocr", "off", "--stdout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("discre\u00adtionary", result.stdout)
+        self.assertIn("inter\u00ad", result.stdout)
+
+    def test_text_markdown_soft_hyphens(self):
+        text = self.work / "soft.txt"
+        source = "A discre\u00adtionary mark and an inter\u00ad\nnational example.\n"
+        text.write_text(source, encoding="utf-8")
+        result = self.cli(text, "--to", "md", "--stdout", "--no-provenance")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "A discretionary mark and an international example.\n")
+        result = self.cli(text, "--stdout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, source)

@@ -2,6 +2,14 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.5 — 2026-12-01
+
+- **Accept HTTP and HTTPS document URLs.** Previously URLs were treated as local paths. Downloads
+  are temporary and detected by content. The URL path supplies the output name, or `download` when empty.
+  Credentials and redirects to other schemes are refused. `--max-download-mb N` defaults to 100 MiB
+  and `--download-timeout SECONDS` sets a socket timeout that defaults to 60 seconds. Tests cover
+  validation, bounded streaming and redirects, plus loopback downloads and cleanup when binding is available.
+
 ## 1.3.4 — 2026-12-01
 
 - **Read a document from stdin with `-`.** Inputs previously needed a filesystem path.

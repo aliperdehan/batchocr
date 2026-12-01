@@ -100,6 +100,19 @@ stderr. Omit `-o`. The program detects PDF, DOCX and PPTX from the content
 and treats other input as plain text. Use `--from FORMAT` to override detection
 with a supported filename extension such as `pdf` or `txt`.
 
+### URLs
+
+```sh
+batchocr https://example.org/notes.pdf -o out/
+```
+
+HTTP and HTTPS inputs are downloaded to temporary files and detected by
+content using the same rules as stdin. Output names use the last URL path
+component, or `download` for an empty component. The current directory is
+the default destination. Credentials in URLs and redirects to other schemes
+are refused. `--max-download-mb N` limits each download (default 100 MiB),
+and `--download-timeout SECONDS` sets the HTTP socket timeout (default 60 seconds).
+
 ### A folder
 
 ```sh

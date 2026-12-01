@@ -165,7 +165,10 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.4"
+BATCHOCR_VERSION = "1.3.5"
+DEFAULT_MAX_DOWNLOAD_MB = 100
+DEFAULT_DOWNLOAD_TIMEOUT = 60
+BYTES_PER_MIB = 1024 * 1024
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -175,6 +178,9 @@ OCR_CHECK_MIN_OVERLAP = 0.3  # sampled-page word overlap below which the text la
 import argparse
 import concurrent.futures as cf
 import csv
+import http.client
+import io
+import math
 import os
 import re
 import shutil
@@ -187,7 +193,8 @@ import unicodedata
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 
 PDF_EXT = {".pdf"}
 DIRECT_EXT = {".txt", ".md"}
@@ -1424,13 +1431,60 @@ def sniff_document(path: Path) -> str:
     return ".txt"
 
 
+def validate_http_url(url: str):
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError("only HTTP and HTTPS URLs are supported")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("credentials in URLs are refused")
+    if not parts.hostname:
+        raise ValueError("URL is missing a host")
+    return parts
+
+
+class HttpOnlyRedirect(HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # urllib normally drains a redirect body before opening its target.
+        # Discard it so only the bounded final response is downloaded.
+        fp.close()
+        return super().http_error_302(req, io.BytesIO(), code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_http_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_url(url: str, target: Path, max_bytes: int, timeout: float) -> None:
+    """Stream an HTTP response to a temporary file with a byte limit."""
+    with build_opener(HttpOnlyRedirect()).open(url, timeout=timeout) as response:
+        length = response.headers.get("Content-Length", "")
+        expected = int(length) if length.isascii() and length.isdigit() else None
+        if expected is not None and expected > max_bytes:
+            raise ValueError("download exceeds --max-download-mb")
+        received = 0
+        with target.open("wb") as stream:
+            while chunk := response.read1(min(shutil.COPY_BUFSIZE, max_bytes - received + 1)):
+                received += len(chunk)
+                if received > max_bytes:
+                    raise ValueError("download exceeds --max-download-mb")
+                stream.write(chunk)
+        if expected is not None and received != expected:
+            raise ValueError(f"incomplete download ({received} of {expected} bytes)")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Batch force-OCR / extract text from a mixed folder of source documents."
     )
     ap.add_argument("--version", action="version", version=f"batchocr {BATCHOCR_VERSION}")
-    ap.add_argument("inputs", type=Path, nargs="+",
+    ap.add_argument("inputs", nargs="+",
                      help="one or more source files, or a single source directory")
+    ap.add_argument("--max-download-mb", type=float, default=DEFAULT_MAX_DOWNLOAD_MB, metavar="N",
+                     help="maximum bytes per URL download in MiB (default: %(default)s)")
+    ap.add_argument("--download-timeout", type=float, default=DEFAULT_DOWNLOAD_TIMEOUT, metavar="SECONDS",
+                     help="HTTP socket timeout in seconds (default: %(default)s)")
     ap.add_argument("--from", dest="input_format", metavar="FORMAT",
                      help="override stdin format sniffing with a filename extension (e.g. pdf or txt)")
     ap.add_argument("-o", "--output", type=Path, default=None,
@@ -1552,7 +1606,14 @@ def run(args, ap, input_resources):
         tesseract = tesseract_program(args.tesseract_path)
     except (OSError, RuntimeError, ValueError) as exc:
         ap.error(f"--tesseract-path: {exc}")
-    stdin_mode = Path("-") in args.inputs
+    for option, value in [("--max-download-mb", args.max_download_mb),
+                          ("--download-timeout", args.download_timeout)]:
+        if not math.isfinite(value) or value <= 0:
+            ap.error(f"{option} must be a finite positive number")
+    mb_numerator, mb_denominator = args.max_download_mb.as_integer_ratio()
+    max_bytes = mb_numerator * BYTES_PER_MIB // mb_denominator
+
+    stdin_mode = "-" in args.inputs
     if stdin_mode:
         if len(args.inputs) != 1:
             ap.error("stdin (-) must be the only input")
@@ -1579,6 +1640,7 @@ def run(args, ap, input_resources):
     # --- resolve inputs: expand any shell-quoted glob patterns, keep literal
     # files/dirs as given. Every item here is checked to actually exist. ---
     resolved_inputs = []
+    remote_inputs = set()
     if stdin_mode:
         scratch = Path(input_resources.enter_context(tempfile.TemporaryDirectory(prefix="batchocr-stdin-")))
         staged = scratch / "stream"
@@ -1590,8 +1652,30 @@ def run(args, ap, input_resources):
         if args.archive_dir is not None:
             print("[warn] --archive-dir has no effect on stdin", file=sys.stderr)
             args.archive_dir = None
-    for raw in ([] if stdin_mode else args.inputs):
-        raw_str = str(raw.expanduser())
+    for position, raw in enumerate([] if stdin_mode else args.inputs, start=1):
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw):
+            label = f"URL input {position}"
+            try:
+                parts = validate_http_url(raw)
+                name = unquote(parts.path.rsplit("/", 1)[-1])
+                name = re.sub(r'[\x00-\x1f/\\<>:"|?*]', "_", name)
+                if name in {"", ".", ".."}:
+                    name = "download"
+                label += f" ({parts.hostname}/{name})"
+                scratch = Path(input_resources.enter_context(
+                    tempfile.TemporaryDirectory(prefix="batchocr-download-")))
+                staged = scratch / "body"
+                download_url(raw, staged, max_bytes, args.download_timeout)
+                source = staged.with_name(Path(name).stem + sniff_document(staged))
+                staged.rename(source)
+            except (ValueError, OSError, OverflowError, http.client.HTTPException) as exc:
+                print(f"[error] {label}: {exc}", file=sys.stderr)
+                failed_files.append(Path(label))
+                continue
+            resolved_inputs.append(source)
+            remote_inputs.add(source)
+            continue
+        raw_str = str(Path(raw).expanduser())
         if any(ch in raw_str for ch in "*?[") and not Path(raw_str).exists():
             matches = sorted(Path(p).resolve() for p in glob.glob(raw_str) if Path(p).is_file())
             if not matches:
@@ -1607,15 +1691,22 @@ def run(args, ap, input_resources):
         print(f"[skip] {p.name}: Office lock file (left behind while the document is open), not a document",
               file=sys.stderr)
     resolved_inputs = [p for p in resolved_inputs if p not in locks]
-    if locks and not resolved_inputs:
-        sys.exit(0)
+    if not resolved_inputs:
+        sys.exit(1 if failed_files else 0)
+
+    def source_dir(source: Path) -> Path:
+        return Path.cwd() if source in remote_inputs or stdin_mode else source.parent
+
+    def archive_input(source: Path) -> None:
+        if source not in remote_inputs:
+            archive_source(source, args.archive_dir)
 
     # A single directory is batch mode. Anything else (one file, or several
     # files) never gets to silently swallow a positional "output" argument --
     # output is only ever taken from the explicit -o/--output flag, which is
     # what stops a second *input* file from being mistaken for an output
     # target and overwritten.
-    is_dir_mode = len(resolved_inputs) == 1 and resolved_inputs[0].is_dir()
+    is_dir_mode = not failed_files and len(resolved_inputs) == 1 and resolved_inputs[0].is_dir()
     if is_dir_mode:
         input_path = resolved_inputs[0]
         single_file = False
@@ -1628,7 +1719,7 @@ def run(args, ap, input_resources):
                     f"{p} is a directory; pass a single directory on its own, "
                     "not mixed with other inputs"
                 )
-        single_file = len(resolved_inputs) == 1
+        single_file = not failed_files and len(resolved_inputs) == 1
         input_path = resolved_inputs[0]
         selected_file = input_path if single_file else None
         explicit_files = None if single_file else resolved_inputs
@@ -1663,7 +1754,7 @@ def run(args, ap, input_resources):
     if args.stdout:
         # Real output goes to the terminal; this is just a harmless default
         # location for manifest.tsv (no per-file writes happen in this mode).
-        args.output_dir = Path.cwd() if stdin_mode else input_path if is_dir_mode else input_path.parent
+        args.output_dir = input_path if is_dir_mode else source_dir(input_path)
         if args.save_images:
             print("[warn] --save-images has no effect on Office files with --stdout "
                   "(each conversion uses a throwaway scratch directory)", file=sys.stderr)
@@ -1682,7 +1773,7 @@ def run(args, ap, input_resources):
             args.concat = True
     elif single_file:
         if requested_output is None:
-            args.output_dir = input_path.parent
+            args.output_dir = source_dir(input_path)
         else:
             requested_output = requested_output.expanduser()
             # In single-file mode, a filename (e.g. output.txt) means exactly
@@ -1724,14 +1815,14 @@ def run(args, ap, input_resources):
     elif concat_target is not None:
         default_meta_dir = concat_target.parent
     else:
-        default_meta_dir = input_path.parent
+        default_meta_dir = source_dir(input_path)
     args.meta_dir = (args.meta_dir or default_meta_dir).expanduser().resolve()
     args.meta_dir.mkdir(parents=True, exist_ok=True)
 
     def output_for(source: Path, extension: str) -> Path:
         if single_output_path is not None:
             return single_output_path
-        base_dir = args.output_dir if args.output_dir is not None else source.parent
+        base_dir = args.output_dir if args.output_dir is not None else source_dir(source)
         return base_dir / f"{source.stem}{extension}"
 
     def should_skip(out_path: Path) -> bool:
@@ -1893,7 +1984,7 @@ def run(args, ap, input_resources):
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
-        archive_source(f, args.archive_dir)
+        archive_input(f)
 
     # --- legacy Office/OpenDocument formats: LibreOffice -> plain text ---
     for f in libreoffice_files:
@@ -1918,7 +2009,7 @@ def run(args, ap, input_resources):
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
-        archive_source(f, args.archive_dir)
+        archive_input(f)
 
     # --- Office formats (.docx/.pptx): Pandoc by default, LibreOffice via --engine ---
     for f in office_files:
@@ -1943,7 +2034,7 @@ def run(args, ap, input_resources):
                       f" | time {format_duration(time.monotonic() - file_started)}")
             manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
             completed_sources.append(f)
-            archive_source(f, args.archive_dir)
+            archive_input(f)
             continue
 
         out_path = output_for(f, ".md")
@@ -1982,7 +2073,7 @@ def run(args, ap, input_resources):
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
-        archive_source(f, args.archive_dir)
+        archive_input(f)
 
     # --- fast, non-OCR formats first ---
     for f in direct_files + pandoc_files:
@@ -2009,7 +2100,7 @@ def run(args, ap, input_resources):
                       f" | time {format_duration(time.monotonic() - file_started)}")
             manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
             completed_sources.append(f)
-            archive_source(f, args.archive_dir)
+            archive_input(f)
             continue
         out_path = output_for(f, ".txt")
         if should_skip(out_path):
@@ -2023,7 +2114,7 @@ def run(args, ap, input_resources):
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
-        archive_source(f, args.archive_dir)
+        archive_input(f)
 
     # --- standalone images: direct Tesseract OCR, no rasterisation needed ---
     for f in image_files:
@@ -2040,7 +2131,7 @@ def run(args, ap, input_resources):
                   f" | time {format_duration(time.monotonic() - file_started)}")
         manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
         completed_sources.append(f)
-        archive_source(f, args.archive_dir)
+        archive_input(f)
 
     # --- PDFs ---
     pdf_ext = ".md" if md_mode else ".txt"
@@ -2052,7 +2143,7 @@ def run(args, ap, input_resources):
         if should_skip(out_path):
             print(f"[skip] {pdf.name} already has output (use --force to redo)")
             completed_sources.append(pdf)
-            archive_source(pdf, args.archive_dir)
+            archive_input(pdf)
             continue
         pending_pdfs.append(pdf)
 
@@ -2090,7 +2181,7 @@ def run(args, ap, input_resources):
         print(f"[done, {kind}] {pdf.name} -> {label} ({len(text)} chars, {count} pages)"
               f" | time {format_duration(time.monotonic() - started)}")
         completed_sources.append(pdf)
-        archive_source(pdf, args.archive_dir)
+        archive_input(pdf)
 
     tasks = []
     native_kept = {}  # pdf -> {page: native text} for pages that skip OCR

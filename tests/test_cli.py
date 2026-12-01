@@ -24,7 +24,7 @@ def add_figure(page):
     page.insert_image(pymupdf.Rect(60, 90, 180, 210), pixmap=pixels)
 
 
-class CliTests(unittest.TestCase):
+class CliFixture(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -33,6 +33,14 @@ class CliTests(unittest.TestCase):
     def cli(self, *args, **kwargs):
         return self.cli_bytes(*args, text=True, **kwargs)
 
+    def cli_bytes(self, *args, **kwargs):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "batchocr.py"), *map(str, args)],
+            cwd=self.work, capture_output=True, **kwargs,
+        )
+
+
+class CliTests(CliFixture):
     @unittest.skipIf(os.name == "nt", "needs a POSIX executable script")
     def test_tesseract_path(self):
         custom = self.work / "custom tess"
@@ -203,9 +211,3 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(b"Office body text.", result.stdout)
                 self.assertIn(b"[done, Office]", result.stderr)
-
-    def cli_bytes(self, *args, **kwargs):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "batchocr.py"), *map(str, args)],
-            cwd=self.work, capture_output=True, **kwargs,
-        )

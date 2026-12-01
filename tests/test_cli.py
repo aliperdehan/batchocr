@@ -31,10 +31,7 @@ class CliTests(unittest.TestCase):
         self.work = Path(scratch.name)
 
     def cli(self, *args, **kwargs):
-        return subprocess.run(
-            [sys.executable, str(ROOT / "batchocr.py"), *map(str, args)],
-            cwd=self.work, capture_output=True, text=True, **kwargs,
-        )
+        return self.cli_bytes(*args, text=True, **kwargs)
 
     @unittest.skipIf(os.name == "nt", "needs a POSIX executable script")
     def test_tesseract_path(self):
@@ -163,3 +160,52 @@ class CliTests(unittest.TestCase):
             self.assertIn("report.txt", result.stderr)
             self.assertEqual((out / f"report.{mode}").read_bytes(), prior)
             collision.unlink()
+
+    def test_stdin_text(self):
+        text = "Café through standard input.\n"
+        result = self.cli("-", input=text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, text)
+        self.assertIn("[done]", result.stderr)
+        self.assertEqual(list(self.work.iterdir()), [])
+        local = self.work / "notes.txt"
+        local.write_text(text, encoding="utf-8")
+        for args in (("-", local), (local, "-"), ("-", "-o", self.work / "out")):
+            result = self.cli(*args, input=text)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("stdin", result.stderr)
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_stdin_pdf_and_override(self):
+        with pymupdf.open() as document:
+            document.new_page().insert_text((60, 60), "Text in a streamed PDF.")
+            pdf = document.tobytes()
+        result = self.cli_bytes("-", "--to", "md", "--ocr", "off", input=pdf)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Text in a streamed PDF.", result.stdout)
+        self.assertIn(b"<!-- Page 1 -->", result.stdout)
+        self.assertIn(b"[hybrid]", result.stderr)
+        result = self.cli("-", "--from", "txt", input="%PDF but this is only text")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "%PDF but this is only text")
+
+    @unittest.skipUnless(shutil.which("pandoc"), "needs Pandoc")
+    def test_stdin_office_zip(self):
+        for suffix in ("docx", "pptx"):
+            with self.subTest(suffix=suffix):
+                office = self.work / f"fixture.{suffix}"
+                subprocess.run(
+                    ["pandoc", "-f", "markdown", "-o", str(office)],
+                    input="# A streamed Office fixture\n\nOffice body text.\n", text=True, check=True,
+                )
+                result = self.cli_bytes("-", "--no-office-ocr", input=office.read_bytes())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"Office body text.", result.stdout)
+                self.assertIn(b"[done, Office]", result.stderr)
+
+    def cli_bytes(self, *args, **kwargs):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "batchocr.py"), *map(str, args)],
+            cwd=self.work, capture_output=True, **kwargs,
+        )

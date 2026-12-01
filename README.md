@@ -88,6 +88,18 @@ batchocr handout.pdf --stdout | grep -i entropy   # print the text instead of sa
 With `--stdout`, only the extracted text goes to standard output. Progress
 messages go to standard error, so the output is safe to pipe.
 
+### Standard input
+
+```sh
+batchocr - < paper.pdf > paper.txt
+batchocr - --from txt --to md < notes.txt > notes.md
+```
+
+Use `-` as the only input. The result goes to stdout and diagnostics go to
+stderr. Omit `-o`. The program detects PDF, DOCX and PPTX from the content
+and treats other input as plain text. Use `--from FORMAT` to override detection
+with a supported filename extension such as `pdf` or `txt`.
+
 ### A folder
 
 ```sh

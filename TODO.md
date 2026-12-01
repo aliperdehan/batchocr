@@ -5,8 +5,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- [ ] Standard input: `-` as the input reads one document from stdin and writes to stdout (the format is sniffed, or
-  `--from` says it).
 - [ ] URL inputs: `https://...` (and `http://`) are downloaded to a temporary file, then handled like a local file. No new
   dependency; a size limit and a timeout, both settings; no other scheme; the file name comes from the URL path.
 - [ ] Markdown: a figure caption is written after the page's body text; it belongs where the figure sits.

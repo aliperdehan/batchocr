@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.4 — 2026-12-01
+
+- **Read a document from stdin with `-`.** Inputs previously needed a filesystem path.
+  PDF and Office ZIP signatures select the format, with plain text as the fallback. Use
+  `--from FORMAT` to override detection. The result goes to stdout and diagnostics to stderr.
+  CLI tests cover text, PDF, DOCX, PPTX, the override and invalid argument combinations.
+
 ## 1.3.3 — 2026-12-01
 
 - **Protect folder outputs in both modes.** Both already scanned the top level and merged by default.

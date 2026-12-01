@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.3"
+BATCHOCR_VERSION = "1.3.4"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -185,6 +185,7 @@ import time
 import glob
 import unicodedata
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 
@@ -210,6 +211,7 @@ PANDOC_EXT = {
 }
 OFFICE_EXT = {".pptx", ".docx"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".pnm"}
+INPUT_EXT = PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT | IMAGE_EXT
 
 # Formats where more than one extraction backend is viable; --engine picks between them.
 # LibreOffice has no plain-text export filter for Impress (.pptx) documents --
@@ -1405,14 +1407,32 @@ def parse_engine_overrides(specs: list, ap: argparse.ArgumentParser) -> dict:
     return overrides
 
 
+def sniff_document(path: Path) -> str:
+    """Return the suffix for a PDF, Office ZIP or plain-text stream."""
+    with path.open("rb") as stream:
+        if stream.read(4) == b"%PDF":
+            return ".pdf"
+    try:
+        with zipfile.ZipFile(path) as archive:
+            parts = archive.namelist()
+            if any(part.startswith("word/") for part in parts):
+                return ".docx"
+            if any(part.startswith("ppt/") for part in parts):
+                return ".pptx"
+    except zipfile.BadZipFile:
+        pass
+    return ".txt"
+
+
 def main():
-    run_started = time.monotonic()
     ap = argparse.ArgumentParser(
         description="Batch force-OCR / extract text from a mixed folder of source documents."
     )
     ap.add_argument("--version", action="version", version=f"batchocr {BATCHOCR_VERSION}")
     ap.add_argument("inputs", type=Path, nargs="+",
                      help="one or more source files, or a single source directory")
+    ap.add_argument("--from", dest="input_format", metavar="FORMAT",
+                     help="override stdin format sniffing with a filename extension (e.g. pdf or txt)")
     ap.add_argument("-o", "--output", type=Path, default=None,
                      help="output directory (batch/multi-file mode), or -- with a single "
                           "input file, or with --concat -- an exact output file; "
@@ -1522,10 +1542,34 @@ def main():
     ap.add_argument("--pandoc-to", default="markdown+tex_math_dollars",
                      help="preferred Pandoc target for PPTX/DOCX")
     args = ap.parse_args()
+    with ExitStack() as input_resources:
+        run(args, ap, input_resources)
+
+
+def run(args, ap, input_resources):
+    run_started = time.monotonic()
     try:
         tesseract = tesseract_program(args.tesseract_path)
     except (OSError, RuntimeError, ValueError) as exc:
         ap.error(f"--tesseract-path: {exc}")
+    stdin_mode = Path("-") in args.inputs
+    if stdin_mode:
+        if len(args.inputs) != 1:
+            ap.error("stdin (-) must be the only input")
+        if args.output is not None:
+            ap.error("stdin (-) writes to stdout and cannot be combined with -o/--output")
+        args.stdout = True
+    elif args.input_format is not None:
+        ap.error("--from applies only to stdin (-)")
+    if args.input_format is not None:
+        suffix = "." + args.input_format.lower().removeprefix(".")
+        if suffix == ".text":
+            suffix = ".txt"
+        if suffix not in INPUT_EXT:
+            ap.error(f"--from: no handler for format {args.input_format!r}")
+    else:
+        suffix = None
+
     md_mode = args.to == "md"
     failed_files = []
     if args.stdout and args.output is not None:
@@ -1535,7 +1579,18 @@ def main():
     # --- resolve inputs: expand any shell-quoted glob patterns, keep literal
     # files/dirs as given. Every item here is checked to actually exist. ---
     resolved_inputs = []
-    for raw in args.inputs:
+    if stdin_mode:
+        scratch = Path(input_resources.enter_context(tempfile.TemporaryDirectory(prefix="batchocr-stdin-")))
+        staged = scratch / "stream"
+        with staged.open("wb") as target:
+            shutil.copyfileobj(sys.stdin.buffer, target)
+        source = staged.with_name("stdin" + (suffix or sniff_document(staged)))
+        staged.rename(source)
+        resolved_inputs.append(source)
+        if args.archive_dir is not None:
+            print("[warn] --archive-dir has no effect on stdin", file=sys.stderr)
+            args.archive_dir = None
+    for raw in ([] if stdin_mode else args.inputs):
         raw_str = str(raw.expanduser())
         if any(ch in raw_str for ch in "*?[") and not Path(raw_str).exists():
             matches = sorted(Path(p).resolve() for p in glob.glob(raw_str) if Path(p).is_file())
@@ -1577,9 +1632,7 @@ def main():
         input_path = resolved_inputs[0]
         selected_file = input_path if single_file else None
         explicit_files = None if single_file else resolved_inputs
-        if single_file and input_path.suffix.lower() not in (
-            PDF_EXT | OFFICE_EXT | CALIBRE_EXT | LIBREOFFICE_EXT | PANDOC_EXT | DIRECT_EXT | IMAGE_EXT
-        ):
+        if single_file and input_path.suffix.lower() not in INPUT_EXT:
             sys.exit("No handler is registered for this single-file extension")
 
     if args.concat and single_file:
@@ -1610,7 +1663,7 @@ def main():
     if args.stdout:
         # Real output goes to the terminal; this is just a harmless default
         # location for manifest.tsv (no per-file writes happen in this mode).
-        args.output_dir = input_path if is_dir_mode else input_path.parent
+        args.output_dir = Path.cwd() if stdin_mode else input_path if is_dir_mode else input_path.parent
         if args.save_images:
             print("[warn] --save-images has no effect on Office files with --stdout "
                   "(each conversion uses a throwaway scratch directory)", file=sys.stderr)
@@ -1693,7 +1746,7 @@ def main():
         """Send extracted text to wherever it belongs; return a label for the log line."""
         if args.stdout:
             if single_file:
-                sys.__stdout__.write(text if text.endswith("\n") else text + "\n")
+                sys.__stdout__.write(text if stdin_mode or text.endswith("\n") else text + "\n")
                 return "(stdout)"
             concat_entries[source] = text
             return "(stdout, pending merge)"

@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.9 — 2026-12-02
+
+- **Continue a batch after a file fails.** Conversion failures no longer stop later files.
+  The final stderr summary lists each failed file and its reason, and the exit status remains
+  non-zero. A CLI test exercises two corrupt Office files followed by a valid document.
+
 ## 1.3.8 — 2026-12-01
 
 - **Remove soft hyphens from Markdown.** Discretionary U+00AD marks survived conversion, and wrapped

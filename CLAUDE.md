@@ -86,9 +86,6 @@ images, and any hand-transcribed ground truth for scans.
   text although the slide XML holds `<a:t>` runs (seen on `food_waste_topic_proposal_expanded_delivery.pptx`, ASC200).
   Idea: when the Markdown has far fewer letters than the slide XML's `<a:t>` text, fall back to reading `<a:t>` per
   slide (and notes) straight from the zip. Not built.
-- One bad file used to stop its whole batch when several files were passed at once; callers (the notes search,
-  `~/dev/ai/knowledgebase/kb.py`) retry the files one by one. Better: batchocr itself continues after a failed file and
-  reports it at the end. Not built.
 - pptx/docx output is `.md`, pdf output `.txt` (same stem): two sources with one stem in one folder overwrite each other.
 
 ## Benchmark harness (intentionally outside the repo)

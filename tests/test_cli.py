@@ -41,6 +41,23 @@ class CliFixture(unittest.TestCase):
 
 
 class CliTests(CliFixture):
+    @unittest.skipUnless(shutil.which("pandoc"), "needs Pandoc")
+    def test_failed_office_files_do_not_stop_batch(self):
+        bad_one = self.work / "bad-one.pptx"
+        bad_two = self.work / "bad-two.docx"
+        good = self.work / "good.md"
+        for source in (bad_one, bad_two):
+            source.write_text("invalid Office archive", encoding="utf-8")
+        good.write_text("Synthetic document content.\n", encoding="utf-8")
+        out = self.work / "out"
+        result = self.cli(bad_one, bad_two, good, "-o", out, "--no-office-ocr")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((out / "good.txt").read_text(), "Synthetic document content.\n")
+        self.assertIn("2 file(s) failed", result.stderr)
+        self.assertIn("bad-one.pptx: Pandoc failed", result.stderr)
+        self.assertIn("bad-two.docx: Pandoc failed", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     @unittest.skipIf(os.name == "nt", "needs a POSIX executable script")
     def test_tesseract_path(self):
         custom = self.work / "custom tess"

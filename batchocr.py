@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.8"
+BATCHOCR_VERSION = "1.3.9"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -1797,7 +1797,17 @@ def run(args, ap, input_resources):
         suffix = None
 
     md_mode = args.to == "md"
-    failed_files = []
+    failed_files = {}
+
+    def record_failure(source, reason):
+        failed_files.setdefault(source, []).append(str(reason))
+
+    def report_failures():
+        if failed_files:
+            print(f"batchocr: {len(failed_files)} file(s) failed:", file=sys.stderr)
+            for source, reasons in failed_files.items():
+                print(f"  {source.name}: {'; '.join(reasons)}", file=sys.stderr)
+
     if args.stdout and args.output is not None:
         sys.exit("--stdout/-s and -o/--output are mutually exclusive")
     engine_for = parse_engine_overrides(args.engine, ap)
@@ -1835,7 +1845,7 @@ def run(args, ap, input_resources):
                 staged.rename(source)
             except (ValueError, OSError, OverflowError, http.client.HTTPException) as exc:
                 print(f"[error] {label}: {exc}", file=sys.stderr)
-                failed_files.append(Path(label))
+                record_failure(Path(label), exc)
                 continue
             resolved_inputs.append(source)
             remote_inputs.add(source)
@@ -1844,19 +1854,21 @@ def run(args, ap, input_resources):
         if any(ch in raw_str for ch in "*?[") and not Path(raw_str).exists():
             matches = sorted(Path(p).resolve() for p in glob.glob(raw_str) if Path(p).is_file())
             if not matches:
-                sys.exit(f"No files matched pattern: {raw_str}")
+                record_failure(Path(raw_str), "no files matched pattern")
             resolved_inputs.extend(matches)
         else:
             resolved_inputs.append(Path(raw_str).resolve())
-    for p in resolved_inputs:
+    for p in resolved_inputs[:]:
         if not p.exists():
-            sys.exit(f"Input path not found: {p}")
+            record_failure(p, "input path not found")
+            resolved_inputs.remove(p)
     locks = [p for p in resolved_inputs if p.is_file() and is_office_lock_file(p)]
     for p in locks:
         print(f"[skip] {p.name}: Office lock file (left behind while the document is open), not a document",
               file=sys.stderr)
     resolved_inputs = [p for p in resolved_inputs if p not in locks]
     if not resolved_inputs:
+        report_failures()
         sys.exit(1 if failed_files else 0)
 
     def source_dir(source: Path) -> Path:
@@ -2079,9 +2091,14 @@ def run(args, ap, input_resources):
     if args.pages is not None and pdf_files:
         check_pdf_tools(tesseract)
         # Validate the whole batch before opening any document outputs.
-        for pdf in pdf_files:
+        for pdf in pdf_files[:]:
+            count = pdf_page_count(pdf)
+            if not count:
+                record_failure(pdf, "pdfinfo reported zero pages")
+                pdf_files.remove(pdf)
+                continue
             try:
-                pdf_selections[pdf] = select_pdf_pages(args.pages, pdf_page_count(pdf))
+                pdf_selections[pdf] = select_pdf_pages(args.pages, count)
             except ValueError as exc:
                 ap.error(f"{pdf.name}: {exc}")
 
@@ -2126,178 +2143,198 @@ def run(args, ap, input_resources):
 
     # --- ebook/comic formats: Calibre first, Pandoc fallback ---
     for f in calibre_files:
-        file_started = time.monotonic()
-        out_path = output_for(f, ".txt")
-        if should_skip(out_path):
-            print(f"[skip] {f.name} already has output")
-            text = out_path.read_text(errors="replace")
-            method = "existing output"
-            label = out_path.name
-        else:
-            try:
-                text, method = book_extract(f, engine_for.get(f.suffix.lower()))
-            except Exception as exc:
-                print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
-                      file=sys.stderr)
-                failed_files.append(f)
-                continue
-            label = route_output(f, ".txt", text)
-            if not text.strip():
-                print(f"[warn] {f.name}: extracted output is empty; check whether it is image-only",
-                      file=sys.stderr)
-            print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
-                  f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
-        completed_sources.append(f)
-        archive_input(f)
+        try:
+            file_started = time.monotonic()
+            out_path = output_for(f, ".txt")
+            if should_skip(out_path):
+                print(f"[skip] {f.name} already has output")
+                text = out_path.read_text(errors="replace")
+                method = "existing output"
+                label = out_path.name
+            else:
+                try:
+                    text, method = book_extract(f, engine_for.get(f.suffix.lower()))
+                except Exception as exc:
+                    print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
+                          file=sys.stderr)
+                    record_failure(f, exc)
+                    continue
+                label = route_output(f, ".txt", text)
+                if not text.strip():
+                    print(f"[warn] {f.name}: extracted output is empty; check whether it is image-only",
+                          file=sys.stderr)
+                print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
+                      f" | time {format_duration(time.monotonic() - file_started)}")
+            manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+            completed_sources.append(f)
+            archive_input(f)
+        except Exception as exc:
+            record_failure(f, exc)
+            continue
 
     # --- legacy Office/OpenDocument formats: LibreOffice -> plain text ---
     for f in libreoffice_files:
-        file_started = time.monotonic()
-        out_path = output_for(f, ".txt")
-        if should_skip(out_path):
-            print(f"[skip] {f.name} already has output")
-            text = out_path.read_text(errors="replace")
-            method = "existing output"
-            label = out_path.name
-        else:
-            try:
-                text = libreoffice_extract(f)
-                method = "LibreOffice"
-            except Exception as exc:
-                print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
-                      file=sys.stderr)
-                failed_files.append(f)
-                continue
-            label = route_output(f, ".txt", text)
-            print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
-                  f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
-        completed_sources.append(f)
-        archive_input(f)
+        try:
+            file_started = time.monotonic()
+            out_path = output_for(f, ".txt")
+            if should_skip(out_path):
+                print(f"[skip] {f.name} already has output")
+                text = out_path.read_text(errors="replace")
+                method = "existing output"
+                label = out_path.name
+            else:
+                try:
+                    text = libreoffice_extract(f)
+                    method = "LibreOffice"
+                except Exception as exc:
+                    print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
+                          file=sys.stderr)
+                    record_failure(f, exc)
+                    continue
+                label = route_output(f, ".txt", text)
+                print(f"[done, {method}] {f.name} -> {label} ({len(text)} chars)"
+                      f" | time {format_duration(time.monotonic() - file_started)}")
+            manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+            completed_sources.append(f)
+            archive_input(f)
+        except Exception as exc:
+            record_failure(f, exc)
+            continue
 
     # --- Office formats (.docx/.pptx): Pandoc by default, LibreOffice via --engine ---
     for f in office_files:
-        file_started = time.monotonic()
+        try:
+            file_started = time.monotonic()
 
-        if engine_for.get(f.suffix.lower()) == "libreoffice":
+            if engine_for.get(f.suffix.lower()) == "libreoffice":
+                out_path = output_for(f, ".txt")
+                if should_skip(out_path):
+                    print(f"[skip] {f.name} already has output")
+                    text = out_path.read_text(errors="replace")
+                    label = out_path.name
+                else:
+                    try:
+                        text = libreoffice_extract(f)
+                    except Exception as exc:
+                        print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
+                              file=sys.stderr)
+                        record_failure(f, exc)
+                        continue
+                    label = route_output(f, ".txt", text)
+                    print(f"[done, LibreOffice] {f.name} -> {label} ({len(text)} chars)"
+                          f" | time {format_duration(time.monotonic() - file_started)}")
+                manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+                completed_sources.append(f)
+                archive_input(f)
+                continue
+
+            out_path = output_for(f, ".md")
+            if should_skip(out_path):
+                print(f"[skip] {f.name} already has output")
+                text = out_path.read_text(errors="replace")
+                image_count = 0
+                label = out_path.name
+            else:
+                report_path = None
+                if args.ocr_report is not None:
+                    report_path = (
+                        args.meta_dir / f"{f.stem}_images_ocr.md"
+                        if args.ocr_report == "" else Path(args.ocr_report)
+                    )
+                print(f"[convert] {f.name}")
+                if args.concat or args.stdout:
+                    # Pandoc needs a real file to convert into; use a throwaway
+                    # scratch dir and just keep the resulting text.
+                    with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
+                        scratch_md, image_count = process_office(
+                            f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
+                            not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
+                        )
+                        text = scratch_md.read_text(errors="replace")
+                    label = route_output(f, ".md", text)
+                else:
+                    out_path, image_count = process_office(
+                        f, out_path, args.pandoc_to, args.save_images,
+                        not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
+                    )
+                    text = out_path.read_text(errors="replace")
+                    label = out_path.name
+                print(f"[done, Office] {f.name} -> {label}"
+                      f" ({len(text)} chars, {image_count} images OCR'd)"
+                      f" | time {format_duration(time.monotonic() - file_started)}")
+            manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+            completed_sources.append(f)
+            archive_input(f)
+        except Exception as exc:
+            record_failure(f, exc)
+            continue
+
+    # --- fast, non-OCR formats first ---
+    for f in direct_files + pandoc_files:
+        try:
+            file_started = time.monotonic()
+            if md_mode and f.suffix.lower() == ".txt":
+                # plain text to Markdown: structure guessed from how it is typed (batchocr_txt)
+                out_path = output_for(f, ".md")
+                if should_skip(out_path):
+                    print(f"[skip] {f.name} already has output")
+                    text = out_path.read_text(errors="replace")
+                    label = out_path.name
+                else:
+                    import batchocr_txt
+                    source_text = remove_soft_hyphens(f.read_text(errors="replace"))
+                    result = batchocr_txt.convert(source_text, args.txt_structure)
+                    text = result.markdown + ("" if args.no_provenance else f"\n{PROVENANCE_COMMENT}\n")
+                    for reason in result.reasons:
+                        print(f"[md] {f.name}: {reason}")
+                    if result.garbled and not result.reasons:
+                        print(f"[md] {f.name}: kept as paragraphs")
+                    if args.stats:
+                        print(f"[stats] {f.name}: {markdown_stats(text)}")
+                    label = route_output(f, ".md", text)
+                    print(f"[done, txt->md] {f.name} -> {label} ({len(text)} chars)"
+                          f" | time {format_duration(time.monotonic() - file_started)}")
+                manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
+                completed_sources.append(f)
+                archive_input(f)
+                continue
             out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
                 text = out_path.read_text(errors="replace")
                 label = out_path.name
             else:
-                try:
-                    text = libreoffice_extract(f)
-                except Exception as exc:
-                    print(f"[warn] {f.name}: could not extract text; skipped ({exc})",
-                          file=sys.stderr)
-                    failed_files.append(f)
-                    continue
+                text = f.read_text(errors="replace") if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
                 label = route_output(f, ".txt", text)
-                print(f"[done, LibreOffice] {f.name} -> {label} ({len(text)} chars)"
+                print(f"[done] {f.name} -> {label} ({len(text)} chars)"
                       f" | time {format_duration(time.monotonic() - file_started)}")
             manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
             completed_sources.append(f)
             archive_input(f)
+        except Exception as exc:
+            record_failure(f, exc)
             continue
 
-        out_path = output_for(f, ".md")
-        if should_skip(out_path):
-            print(f"[skip] {f.name} already has output")
-            text = out_path.read_text(errors="replace")
-            image_count = 0
-            label = out_path.name
-        else:
-            report_path = None
-            if args.ocr_report is not None:
-                report_path = (
-                    args.meta_dir / f"{f.stem}_images_ocr.md"
-                    if args.ocr_report == "" else Path(args.ocr_report)
-                )
-            print(f"[convert] {f.name}")
-            if args.concat or args.stdout:
-                # Pandoc needs a real file to convert into; use a throwaway
-                # scratch dir and just keep the resulting text.
-                with tempfile.TemporaryDirectory(prefix="batchocr-office-") as td:
-                    scratch_md, image_count = process_office(
-                        f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
-                        not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
-                    )
-                    text = scratch_md.read_text(errors="replace")
-                label = route_output(f, ".md", text)
-            else:
-                out_path, image_count = process_office(
-                    f, out_path, args.pandoc_to, args.save_images,
-                    not args.no_office_ocr, args.lang, report_path, tesseract, md_mode,
-                )
-                text = out_path.read_text(errors="replace")
-                label = out_path.name
-            print(f"[done, Office] {f.name} -> {label}"
-                  f" ({len(text)} chars, {image_count} images OCR'd)"
-                  f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
-        completed_sources.append(f)
-        archive_input(f)
-
-    # --- fast, non-OCR formats first ---
-    for f in direct_files + pandoc_files:
-        file_started = time.monotonic()
-        if md_mode and f.suffix.lower() == ".txt":
-            # plain text to Markdown: structure guessed from how it is typed (batchocr_txt)
-            out_path = output_for(f, ".md")
+    # --- standalone images: direct Tesseract OCR, no rasterisation needed ---
+    for f in image_files:
+        try:
+            file_started = time.monotonic()
+            out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
                 text = out_path.read_text(errors="replace")
                 label = out_path.name
             else:
-                import batchocr_txt
-                source_text = remove_soft_hyphens(f.read_text(errors="replace"))
-                result = batchocr_txt.convert(source_text, args.txt_structure)
-                text = result.markdown + ("" if args.no_provenance else f"\n{PROVENANCE_COMMENT}\n")
-                for reason in result.reasons:
-                    print(f"[md] {f.name}: {reason}")
-                if result.garbled and not result.reasons:
-                    print(f"[md] {f.name}: kept as paragraphs")
-                if args.stats:
-                    print(f"[stats] {f.name}: {markdown_stats(text)}")
-                label = route_output(f, ".md", text)
-                print(f"[done, txt->md] {f.name} -> {label} ({len(text)} chars)"
+                text = ocr_image(f, args.lang, tesseract)
+                label = route_output(f, ".txt", text)
+                print(f"[done, OCR] {f.name} -> {label} ({len(text)} chars)"
                       f" | time {format_duration(time.monotonic() - file_started)}")
             manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
             completed_sources.append(f)
             archive_input(f)
+        except Exception as exc:
+            record_failure(f, exc)
             continue
-        out_path = output_for(f, ".txt")
-        if should_skip(out_path):
-            print(f"[skip] {f.name} already has output")
-            text = out_path.read_text(errors="replace")
-            label = out_path.name
-        else:
-            text = f.read_text(errors="replace") if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
-            label = route_output(f, ".txt", text)
-            print(f"[done] {f.name} -> {label} ({len(text)} chars)"
-                  f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
-        completed_sources.append(f)
-        archive_input(f)
-
-    # --- standalone images: direct Tesseract OCR, no rasterisation needed ---
-    for f in image_files:
-        file_started = time.monotonic()
-        out_path = output_for(f, ".txt")
-        if should_skip(out_path):
-            print(f"[skip] {f.name} already has output")
-            text = out_path.read_text(errors="replace")
-            label = out_path.name
-        else:
-            text = ocr_image(f, args.lang, tesseract)
-            label = route_output(f, ".txt", text)
-            print(f"[done, OCR] {f.name} -> {label} ({len(text)} chars)"
-                  f" | time {format_duration(time.monotonic() - file_started)}")
-        manifest_entries[f] = (f.suffix.lower(), "-", len(text.split()), text[:300].replace("\n", " "), label)
-        completed_sources.append(f)
-        archive_input(f)
 
     # --- PDFs ---
     pdf_ext = ".md" if md_mode else ".txt"
@@ -2354,54 +2391,58 @@ def run(args, ap, input_resources):
     native_src = {}   # pdf -> PDF whose text layer supplies those pages (differs under --ocr ocrmypdf)
     run_tmp_root = Path(tempfile.mkdtemp(prefix="batchocr-run-"))
     for pdf in pending_pdfs:
-        page_numbers = pdf_selections.get(pdf)
-        if page_numbers is None:
-            page_numbers = range(1, pdf_page_count(pdf) + 1)
-        if not page_numbers:
-            print(f"[warn] {pdf.name}: pdfinfo reported 0 pages (encrypted or damaged?), skipping",
-                  file=sys.stderr)
-            failed_files.append(pdf)
-            continue
-        if args.preview_only:
-            page_numbers = page_numbers[:3]
-
-        file_started = time.monotonic()
-        keep, src = {}, pdf
-        if args.ocr == "ocrmypdf":
-            try:
-                src = run_ocrmypdf(pdf, args.lang, run_tmp_root,
-                                   tesseract if args.tesseract_path is not None else None,
-                                   page_numbers if args.pages is not None else None)
-            except RuntimeError as exc:
-                print(f"[warn] {pdf.name}: {exc}; skipped", file=sys.stderr)
-                failed_files.append(pdf)
+        try:
+            page_numbers = pdf_selections.get(pdf)
+            if page_numbers is None:
+                page_numbers = range(1, pdf_page_count(pdf) + 1)
+            if not page_numbers:
+                print(f"[warn] {pdf.name}: pdfinfo reported 0 pages (encrypted or damaged?), skipping",
+                      file=sys.stderr)
+                record_failure(pdf, "pdfinfo reported zero pages")
                 continue
-            native = native_pages(src)
-            keep = {pn: native[pn - 1] for pn in page_numbers if pn <= len(native)}
-            print(f"[hybrid] {pdf.name}: OCRmyPDF text layer for {len(page_numbers)} pages")
-        elif args.ocr == "off":
-            native = native_pages(pdf, layout=args.layout)
-            keep = {pn: native[pn - 1] if pn <= len(native) else "" for pn in page_numbers}
-            empty = [pn for pn, t in keep.items() if page_quality(t) < args.quality_threshold]
-            print(f"[hybrid] {pdf.name}: --ocr off, native text for {len(page_numbers)} pages"
-                  + (f" ({len(empty)} without a usable text layer: {format_page_list(empty)})" if empty else ""))
-        elif not (args.full_ocr or args.ocr == "tesseract"):
-            keep, note = plan_native_pages(
-                pdf, native_pages(pdf, layout=args.layout), args.quality_threshold,
-                args.lang, run_tmp_root, crosscheck=not args.no_ocr_check, tesseract=tesseract,
-                page_numbers=page_numbers,
-            )
-            print(f"[hybrid] {pdf.name}: {note}")
-        ocr_pages = [p for p in page_numbers if p not in keep]
+            if args.preview_only:
+                page_numbers = page_numbers[:3]
 
-        if not ocr_pages:
-            finish_pdf(pdf, page_numbers, keep, {}, file_started,
-                       "OCRmyPDF" if args.ocr == "ocrmypdf" else "native", native_pdf=src)
-        else:
-            native_kept[pdf] = keep
-            native_src[pdf] = src
-            for p in ocr_pages:
-                tasks.append((pdf, p, page_numbers))
+            file_started = time.monotonic()
+            keep, src = {}, pdf
+            if args.ocr == "ocrmypdf":
+                try:
+                    src = run_ocrmypdf(pdf, args.lang, run_tmp_root,
+                                       tesseract if args.tesseract_path is not None else None,
+                                       page_numbers if args.pages is not None else None)
+                except RuntimeError as exc:
+                    print(f"[warn] {pdf.name}: {exc}; skipped", file=sys.stderr)
+                    record_failure(pdf, exc)
+                    continue
+                native = native_pages(src)
+                keep = {pn: native[pn - 1] for pn in page_numbers if pn <= len(native)}
+                print(f"[hybrid] {pdf.name}: OCRmyPDF text layer for {len(page_numbers)} pages")
+            elif args.ocr == "off":
+                native = native_pages(pdf, layout=args.layout)
+                keep = {pn: native[pn - 1] if pn <= len(native) else "" for pn in page_numbers}
+                empty = [pn for pn, t in keep.items() if page_quality(t) < args.quality_threshold]
+                print(f"[hybrid] {pdf.name}: --ocr off, native text for {len(page_numbers)} pages"
+                      + (f" ({len(empty)} without a usable text layer: {format_page_list(empty)})" if empty else ""))
+            elif not (args.full_ocr or args.ocr == "tesseract"):
+                keep, note = plan_native_pages(
+                    pdf, native_pages(pdf, layout=args.layout), args.quality_threshold,
+                    args.lang, run_tmp_root, crosscheck=not args.no_ocr_check, tesseract=tesseract,
+                    page_numbers=page_numbers,
+                )
+                print(f"[hybrid] {pdf.name}: {note}")
+            ocr_pages = [p for p in page_numbers if p not in keep]
+
+            if not ocr_pages:
+                finish_pdf(pdf, page_numbers, keep, {}, file_started,
+                           "OCRmyPDF" if args.ocr == "ocrmypdf" else "native", native_pdf=src)
+            else:
+                native_kept[pdf] = keep
+                native_src[pdf] = src
+                for p in ocr_pages:
+                    tasks.append((pdf, p, page_numbers))
+        except Exception as exc:
+            record_failure(pdf, exc)
+            continue
 
     if tasks:
         n_files = len({t[0] for t in tasks})
@@ -2433,7 +2474,7 @@ def run(args, ap, input_resources):
                     text = fut.result()
                 except Exception as e:
                     text = f"[OCR ERROR on page {p}: {e}]"
-                    failed_files.append(pdf)
+                    record_failure(pdf, f"page {p}: {e}")
                 page_results[pdf][p] = text
                 pending_counts[pdf] -= 1
                 done += 1
@@ -2449,8 +2490,11 @@ def run(args, ap, input_resources):
                     last_progress_time = time.monotonic()
 
                 if pending_counts[pdf] == 0:
-                    finish_pdf(pdf, pdf_pages[pdf], native_kept[pdf], page_results.pop(pdf),
-                               file_started[pdf], "OCR", native_pdf=native_src[pdf])
+                    try:
+                        finish_pdf(pdf, pdf_pages[pdf], native_kept[pdf], page_results.pop(pdf),
+                                   file_started[pdf], "OCR", native_pdf=native_src[pdf])
+                    except Exception as exc:
+                        record_failure(pdf, exc)
         except KeyboardInterrupt:
             print(
                 f"\n[interrupt] stopping after {done}/{total} pages;"
@@ -2475,8 +2519,7 @@ def run(args, ap, input_resources):
     manifest_rows = assemble_manifest_rows(all_files, manifest_entries, line_ranges, concat_target)
     write_manifest_file(args.meta_dir, manifest_rows, args.manifest, to_stderr=args.stdout)
     if failed_files:
-        names = ", ".join(dict.fromkeys(f.name for f in failed_files))
-        print(f"batchocr: {len(set(failed_files))} file(s) failed: {names}", file=sys.stderr)
+        report_failures()
         sys.exit(1)
 
 

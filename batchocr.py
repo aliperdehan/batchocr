@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.0"
+BATCHOCR_VERSION = "1.3.1"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -186,6 +186,7 @@ import glob
 import unicodedata
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 PDF_EXT = {".pdf"}
 DIRECT_EXT = {".txt", ".md"}
@@ -1301,18 +1302,47 @@ def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
     return out
 
 
-def export_pdf_images(pdf_path: Path, md_path: Path, md_text: str, limit: int, args) -> str:
-    """Save the PDF's embedded images next to the Markdown and append references to them."""
-    if args.concat or args.stdout:
-        print("[warn] --export-images needs a real output file; ignored with --concat/--stdout",
-              file=sys.stderr)
-        return md_text
-    from m1ck4_pdfmd.models import Options
-    from m1ck4_pdfmd.pipeline import _append_image_refs, _export_images
-    mapping = _export_images(str(pdf_path), str(md_path),
-                             Options(export_images=True, preview_only=limit < pdf_page_count(pdf_path)),
-                             log_cb=lambda m: print(f"[md] {m}"))
-    return _append_image_refs(md_text, mapping) if mapping else md_text
+def pdf_assets_dir(md_path: Path) -> Path:
+    return md_path.with_name(md_path.stem + "_assets")
+
+
+def export_pdf_images(pdf_path: Path, md_path: Path, md_text: str, limit: int,
+                      assets_dir: Path, exported: set[Path]) -> str:
+    """Export embedded images as PNGs and append links relative to the Markdown."""
+    from m1ck4_pdfmd.pipeline import _append_image_refs
+
+    pymupdf = require_markdown_deps()
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        link_dir = Path(os.path.relpath(assets_dir, md_path.parent)).as_posix()
+    except ValueError:  # On Windows the two directories can be on different drives.
+        link_dir = None
+
+    mapping = {}
+    with pymupdf.open(pdf_path) as doc:
+        for page_index in range(limit):
+            for idx, image in enumerate(doc[page_index].get_images(full=True), start=1):
+                target = assets_dir / f"img_{page_index + 1:03d}_{idx:02d}.png"
+                if target in exported:
+                    sys.exit(f"{pdf_path.name}: image export would overwrite {target}")
+                try:
+                    pix = pymupdf.Pixmap(doc, image[0])
+                    if pix.colorspace and pix.colorspace.n > 3:
+                        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                    if pix.alpha:
+                        pix = pymupdf.Pixmap(pix, 0)
+                    pix.save(str(target))
+                except Exception as exc:
+                    print(f"[warn] {pdf_path.name}: could not export {target.name}: {exc}",
+                          file=sys.stderr)
+                    continue
+                exported.add(target)
+                link = target.as_uri() if link_dir is None else quote(
+                    (Path(link_dir) / target.name).as_posix())
+                mapping.setdefault(page_index, []).append(link)
+    if mapping:
+        print(f"[md] Exported images to folder: {assets_dir}")
+    return _append_image_refs(md_text, mapping)
 
 
 def parse_engine_overrides(specs: list, ap: argparse.ArgumentParser) -> dict:
@@ -1396,6 +1426,8 @@ def main():
     ap.add_argument("--export-images", action="store_true",
                      help="Markdown output: save the PDF's images to <name>_assets/ and append "
                           "references to them")
+    ap.add_argument("--extract-images", type=Path, metavar="DIR",
+                     help="--export-images with a specified folder (PDF to Markdown)")
     ap.add_argument("--page-breaks", action="store_true",
                      help="Markdown output: put a '---' rule between pages")
     ap.add_argument("--preview-only", action="store_true",
@@ -1679,6 +1711,16 @@ def main():
         else:
             other_files.append(f)
 
+    if md_mode and args.extract_images is not None:
+        args.extract_images = args.extract_images.expanduser().resolve()
+        if args.export_images and pdf_files:
+            if args.concat or args.stdout:
+                ap.error("--export-images has no asset folder with --concat/--stdout")
+            for pdf in pdf_files:
+                default_assets = pdf_assets_dir(output_for(pdf, ".md")).resolve()
+                if args.extract_images != default_assets:
+                    ap.error(f"--extract-images disagrees with --export-images: expected {default_assets}")
+
     check_tools(
         need_pandoc=bool(pandoc_files or office_files or calibre_files),
         need_calibre=bool(calibre_files),
@@ -1891,6 +1933,8 @@ def main():
             continue
         pending_pdfs.append(pdf)
 
+    exported_images = set()
+
     def finish_pdf(pdf, pages, texts, tsv, started, kind, native_pdf=None):
         """Assemble one PDF's output from its page results and send it where it belongs.
         texts: {page: text} for native pages (plain text) -- tsv: {page: Tesseract TSV} for OCR pages."""
@@ -1902,8 +1946,14 @@ def main():
                 verbose=args.verbose, native_pdf=native_pdf, strip_edges=not args.keep_headers,
                 provenance=not args.no_provenance,
             )
-            if args.export_images:
-                text = export_pdf_images(pdf, output_for(pdf, ".md"), text, limit, args)
+            if args.export_images or args.extract_images is not None:
+                if args.concat or args.stdout:
+                    print("[warn] image export needs a real output file; ignored with --concat/--stdout",
+                          file=sys.stderr)
+                else:
+                    md_path = output_for(pdf, ".md")
+                    assets = args.extract_images or pdf_assets_dir(md_path).resolve()
+                    text = export_pdf_images(pdf, md_path, text, limit, assets, exported_images)
             if st["simplified"]:
                 print(f"[md] {pdf.name}: {st['simplified']} page(s) rendered without table/math "
                       "detection to keep all their text")

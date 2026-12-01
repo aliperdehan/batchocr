@@ -11,7 +11,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
   `--from` says it).
 - [ ] URL inputs: `https://...` (and `http://`) are downloaded to a temporary file, then handled like a local file. No new
   dependency; a size limit and a timeout, both settings; no other scheme; the file name comes from the URL path.
-- [ ] `--extract-images DIR` as another spelling of `--export-images` (same behaviour, the folder named by the option).
 - [ ] A folder as input in Markdown mode: check what a directory run does today, then make `--to md` behave the same way.
 - [ ] Markdown: a figure caption is written after the page's body text; it belongs where the figure sits.
 - [ ] Markdown: a caption wrapped over several lines becomes one paragraph per line; it should be one paragraph.

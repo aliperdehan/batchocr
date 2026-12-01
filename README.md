@@ -202,7 +202,9 @@ page, so a PDF that mixes typed and scanned pages is handled page by page:
 
 Flags borrowed from [M1ck4's `pdfmd`](https://github.com/M1ck4/pdfmd) work the
 same here: `--output`, `--ocr {off,auto,tesseract,ocrmypdf}`, `--lang`,
-`--export-images` (images to `<name>_assets/`, links appended),
+`--export-images` (images to `<name>_assets/` beside the Markdown, links appended),
+`--extract-images DIR` (the same export into DIR, created if missing. Use both
+flags together only when DIR matches the default asset folder),
 `--page-breaks`, `--preview-only` (first 3 pages), `--no-progress`, `-q`,
 `-v`, `--stats`, `--no-color`, `--version`. Differences: `--ocr` defaults to
 `auto` (the per-page hybrid) rather than `off`; `-s` is still `--stdout`,

@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.1 — 2026-12-01
+
+- **Choose a PDF image export folder with `--extract-images DIR`.** Previously `--export-images` always used
+  `<output-stem>_assets/` next to the Markdown output. The new option creates DIR if needed and links to
+  it from the Markdown. Both options can be supplied when their folders agree. The CLI test checks
+  custom and default folders, relative links and conflicting options.
+
 ## 1.3.0 — 2026-12-01
 
 - **Select the Tesseract executable with `--tesseract-path FILE`.** Previously OCR always used the program on PATH.

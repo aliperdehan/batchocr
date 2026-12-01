@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.3 — 2026-12-01
+
+- **Protect folder outputs in both modes.** Both already scanned the top level and merged by default.
+  With an output directory, same-stem documents could silently skip or replace one another. Single-output
+  names are now checked against one another and against the inputs before conversion. CLI tests cover both
+  modes, non-recursive selection, the default merge, separate outputs and name collisions.
+
 ## 1.3.2 — 2026-12-01
 
 - **Select PDF pages with `--pages SPEC`.** Text and Markdown previously processed the entire PDF unless

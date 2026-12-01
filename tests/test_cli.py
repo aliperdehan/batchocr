@@ -127,3 +127,39 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("plain.txt", result.stderr)
         self.assertFalse(out.exists() and any(out.iterdir()))
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_directory_output(self):
+        inbox = self.work / "inbox"
+        nested = inbox / "nested"
+        nested.mkdir(parents=True)
+        (nested / "nested.txt").write_text("Nested text.", encoding="utf-8")
+        (inbox / "plain.txt").write_text("Top-level text.", encoding="utf-8")
+        pdf = inbox / "report.pdf"
+        with pymupdf.open() as document:
+            document.new_page().insert_text((60, 60), "A separate PDF document.")
+            document.save(pdf)
+        for mode in ("txt", "md"):
+            out = self.work / mode
+            args = (inbox, "--to", mode, "--ocr", "off")
+            result = self.cli(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            merged = inbox.with_suffix("." + mode).read_text(encoding="utf-8")
+            self.assertIn("Top-level text.", merged)
+            self.assertIn("A separate PDF document.", merged)
+            self.assertNotIn("Nested text.", merged)
+            result = self.cli(*args, "-o", out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual({p.name for p in out.iterdir()},
+                             {f"plain.{mode}", f"report.{mode}"})
+
+            collision = inbox / "report.txt"
+            collision.write_text("This output would collide.", encoding="utf-8")
+            self.addCleanup(collision.unlink, missing_ok=True)
+            prior = (out / f"report.{mode}").read_bytes()
+            result = self.cli(*args, "-o", out, "--force")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("report.pdf", result.stderr)
+            self.assertIn("report.txt", result.stderr)
+            self.assertEqual((out / f"report.{mode}").read_bytes(), prior)
+            collision.unlink()

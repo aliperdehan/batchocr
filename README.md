@@ -97,8 +97,9 @@ batchocr inbox/ -o text/ -a inbox/done   # ...and move each source into inbox/do
 batchocr pages/                       # page1.png, page2.png, ... page10.png -> pages.txt, in page order
 ```
 
-A folder with no `-o` is merged into one file. Each source gets its own
-heading:
+Both output modes scan the top level of the folder. With `-o DIR`, each
+source gets its own output and naming collisions are reported before conversion.
+A folder with no `-o` is merged into one file. Each source gets its own heading:
 
 ```text
 === photo-of-board.png ===

@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.2"
+BATCHOCR_VERSION = "1.3.3"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -1730,6 +1730,26 @@ def main():
             image_files.append(f)
         else:
             other_files.append(f)
+
+    if is_dir_mode and not args.stdout:
+        sources = {f.resolve(): f for f in all_files}
+        if args.concat:
+            if concat_target.resolve() in sources:
+                ap.error(f"directory merge output would overwrite input {concat_target}")
+        else:
+            outputs = {}
+            for f in all_files:
+                if f in other_files:
+                    continue
+                ext = f.suffix.lower()
+                markdown = (ext in OFFICE_EXT and engine_for.get(ext) != "libreoffice"
+                            or md_mode and ext in PDF_EXT | {".txt"})
+                target = output_for(f, ".md" if markdown else ".txt").resolve()
+                if target in sources:
+                    ap.error(f"{f.name}: output would overwrite input {sources[target].name}")
+                if target in outputs:
+                    ap.error(f"{f.name} and {outputs[target].name} both write to {target}")
+                outputs[target] = f
 
     if args.pages is not None:
         non_pdfs = [f.name for f in all_files if f.suffix.lower() not in PDF_EXT]

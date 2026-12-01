@@ -5,7 +5,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- [ ] Markdown: a figure caption is written after the page's body text; it belongs where the figure sits.
 - [ ] Markdown: a caption wrapped over several lines becomes one paragraph per line; it should be one paragraph.
 - [ ] Markdown: soft hyphens (U+00AD) survive into the output and break words ("contradi- ções").
 

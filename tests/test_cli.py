@@ -211,3 +211,24 @@ class CliTests(CliFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(b"Office body text.", result.stdout)
                 self.assertIn(b"[done, Office]", result.stderr)
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_figure_caption_in_page_order(self):
+        pdf = self.work / "caption.pdf"
+        before = "Body paragraph before the illustration."
+        after = "Body paragraph after the illustration."
+        caption = "Figure 1. Overview of the observation."
+        right = "The right column comes after the full left column."
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_text((60, 60), before, fontsize=12)
+            page.insert_text((60, 300), after, fontsize=12)
+            page.insert_text((310, 60), right, fontsize=11)
+            add_figure(page)
+            page.insert_text((60, 230), caption, fontsize=10)
+            document.save(pdf)
+        result = self.cli(pdf, "--to", "md", "--ocr", "off", "--stdout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index(before), result.stdout.index(caption))
+        self.assertLess(result.stdout.index(caption), result.stdout.index(after))
+        self.assertLess(result.stdout.index(after), result.stdout.index(right))

@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.5"
+BATCHOCR_VERSION = "1.3.6"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -1001,6 +1001,10 @@ def process_office(source_path: Path, md_file_target: Path, pandoc_target: str,
 
 LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
              "ﬅ": "st", "ﬆ": "st"}
+FIGURE_CAPTION = re.compile(
+    r"^\s*fig(?:ure)?\.?\s+\d+(?:[.-]\d+)*(?:[a-z]\b)?"
+    r"(?:\s*[.:–—)\-]|\s+(?=(?-i:[A-Z]))|\s*$)", re.IGNORECASE,
+)
 OCR_MIN_CONF = 70            # mean word confidence under which an OCR line cannot be a heading
 OCR_HEADING_RATIO = 1.3      # an OCR line this much taller than the page median may be a heading
 PROSE_CELL_WORDS = 8         # a table cell this long is a sentence: the 'table' is really a paragraph
@@ -1038,10 +1042,13 @@ def tsv_to_pagetext(tsv: str):
         if len(f) < 12 or int(f[0]) != 5 or not f[11].strip():
             continue
         ln = lines.setdefault((int(f[2]), int(f[3]), int(f[4])),
-                              {"words": [], "h": [], "conf": [], "top": 10 ** 9, "bottom": 0})
+                              {"words": [], "h": [], "conf": [], "top": float("inf"), "bottom": 0,
+                               "left": float("inf"), "right": 0})
         ln["words"].append(f[11].strip())
         ln["h"].append(int(f[9]))
         ln["conf"].append(float(f[10]))
+        ln["left"] = min(ln["left"], int(f[6]))
+        ln["right"] = max(ln["right"], int(f[6]) + int(f[8]))
         ln["top"] = min(ln["top"], int(f[7]))
         ln["bottom"] = max(ln["bottom"], int(f[7]) + int(f[9]))
     if not lines:
@@ -1064,6 +1071,7 @@ def tsv_to_pagetext(tsv: str):
         if sum(v["conf"]) / len(v["conf"]) < OCR_MIN_CONF:
             span.low_conf = True
         line = Line(spans=[span])
+        line.bbox = (v["left"], v["top"], v["right"], v["bottom"])
         if page_h:
             line.ymid = (v["top"] + v["bottom"]) / 2 / page_h
         blocks.setdefault(key[:2], []).append(line)
@@ -1172,10 +1180,51 @@ def pdf_page_pagetext(page):
     boxes = [ln["bbox"] for b in d.get("blocks", []) if "lines" in b for ln in b["lines"]
              if any(sp.get("text") for sp in ln.get("spans", []))]
     lines = [ln for blk in pt.blocks for ln in blk.lines]
-    if height and len(boxes) == len(lines):
+    if len(boxes) == len(lines):
         for ln, bb in zip(lines, boxes):
-            ln.ymid = (bb[1] + bb[3]) / 2 / height
+            ln.bbox = bb
+            if height:
+                ln.ymid = (bb[1] + bb[3]) / 2 / height
     return pt
+
+
+def block_bbox(block):
+    boxes = [ln.bbox for ln in block.lines if hasattr(ln, "bbox")]
+    if not boxes:
+        return None
+    left, top, right, bottom = zip(*boxes)
+    return min(left), min(top), max(right), max(bottom)
+
+
+def overlaps_horizontally(a, b):
+    return a[0] < b[2] and b[0] < a[2]
+
+
+def order_figure_captions(page):
+    """Place caption blocks using their coordinates and keep body blocks in stream order."""
+    body, captions = [], []
+    for block in page.blocks:
+        box = block_bbox(block)
+        if box and block.lines and FIGURE_CAPTION.match(block.lines[0].text()):
+            captions.append((block, box, len(body)))
+        else:
+            body.append((block, box))
+    if not captions:
+        return
+
+    placed = {}
+    positioned = [(i, box) for i, (_, box) in enumerate(body) if box]
+    for block, box, original in sorted(captions, key=lambda entry: (entry[1][1], entry[1][0])):
+        column = [(i, b) for i, b in positioned if overlaps_horizontally(box, b)] or positioned
+        preceding = [i for i, b in column if b[3] <= box[1]]
+        fallback = preceding[-1] + 1 if preceding else original
+        insertion = next((i for i, b in column if b[1] >= box[3]), fallback)
+        placed.setdefault(insertion, []).append(block)
+    page.blocks = [
+        block
+        for i in range(len(body) + 1)
+        for block in placed.get(i, []) + ([body[i][0]] if i < len(body) else [])
+    ]
 
 
 def expand_ligatures(pages) -> None:
@@ -1274,6 +1323,8 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
         if removed:
             shown = "; ".join(dict.fromkeys(removed[:4]))
             print(f"[md] removed {len(removed)} running header/footer/page-number line(s), e.g. {shown!r}")
+    for page in pages:
+        order_figure_captions(page)
     dehyphenate(pages)
     pages = T.merge_bullet_lines(pages)
     body_sizes = T.estimate_body_size(pages)

@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.6 — 2026-12-01
+
+- **Keep PDF figure captions in page order.** Captions stored after the body used to appear at the end of the page.
+  Markdown places labelled figure captions using their text block coordinates, while keeping the body in its
+  original reading order. A generated PDF test includes an image, a late-written caption and a second column.
+
 ## 1.3.5 — 2026-12-01
 
 - **Accept HTTP and HTTPS document URLs.** Previously URLs were treated as local paths. Downloads

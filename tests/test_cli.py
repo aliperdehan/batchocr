@@ -86,3 +86,44 @@ class CliTests(unittest.TestCase):
         result = self.cli(*args, "--export-images", "--extract-images", default)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((default / "img_001_01.png").is_file())
+
+    @unittest.skipUnless(PDF_TOOLS, "needs PyMuPDF, Poppler and Tesseract")
+    def test_pdf_page_selection(self):
+        pdf = self.work / "pages.pdf"
+        short = self.work / "short.pdf"
+        with pymupdf.open() as document:
+            for number in range(1, 7):
+                page = document.new_page()
+                page.insert_text((60, 60), f"Distinct fixture text on page {number}")
+                add_figure(page)
+                if number == 2:
+                    document.save(short)
+            document.save(pdf)
+        for mode, marker in (("txt", "--- Page {} ---"), ("md", "<!-- Page {} -->")):
+            with self.subTest(mode=mode):
+                result = self.cli(pdf, "--stdout", "--to", mode, "--ocr", "off",
+                                  "--pages", "5-,1,3-4,3")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                positions = [result.stdout.index(marker.format(p)) for p in (1, 3, 4, 5, 6)]
+                self.assertEqual(positions, sorted(positions))
+                self.assertNotIn(marker.format(2), result.stdout)
+                self.assertNotIn("fixture text on page 2", result.stdout)
+        result = self.cli(pdf, "--to", "md", "--ocr", "off", "--pages", "3",
+                          "--export-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p.name for p in (self.work / "pages_assets").iterdir()],
+                         ["img_003_01.png"])
+        self.assertIn("Images from page 3", pdf.with_suffix(".md").read_text(encoding="utf-8"))
+
+        out = self.work / "out"
+        result = self.cli(pdf, short, "--pages", "3", "-o", out)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("short.pdf", result.stderr)
+        self.assertIn("2 pages", result.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()))
+        text = self.work / "plain.txt"
+        text.write_text("Ordinary text.", encoding="utf-8")
+        result = self.cli(pdf, text, "--pages", "1", "-o", out)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("plain.txt", result.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()))

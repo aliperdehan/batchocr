@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.1"
+BATCHOCR_VERSION = "1.3.2"
 
 EDGE_ZONE = 0.12             # top/bottom share of a page where running headers and footers live
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
@@ -482,6 +482,24 @@ def pdf_page_count(pdf_path: Path) -> int:
     return int(m.group(1)) if m else 0
 
 
+def select_pdf_pages(spec: str, count: int) -> list[int]:
+    """Parse 1-based page numbers and inclusive ranges in document order."""
+    selected = set()
+    for part in spec.split(","):
+        match = re.fullmatch(r"([0-9]+)(?:\s*-\s*([0-9]*))?", part.strip())
+        if not match:
+            raise ValueError(f"invalid page selection {part!r}")
+        first, last = match.groups()
+        start = int(first)
+        end = start if last is None else int(last) if last else count
+        if not 1 <= start <= count or end > count:
+            raise ValueError(f"page selection {part!r} is out of range for a PDF with {count} pages")
+        if start > end:
+            raise ValueError(f"page range {part!r} is reversed")
+        selected.update(range(start, end + 1))
+    return sorted(selected)
+
+
 def word_quality(text: str) -> float:
     """Cheap heuristic: fraction of tokens that look like real words,
     not font-encoding garbage. Returns 1.0 when there are no letter tokens
@@ -577,19 +595,23 @@ def native_pages(pdf_path: Path, layout: bool = False) -> list[str]:
 
 def plan_native_pages(pdf_path: Path, page_texts: list[str], threshold: float,
                       lang: str, tmp_root: Path, crosscheck: bool = True,
-                      tesseract: str | None = None) -> tuple[dict, str]:
+                      tesseract: str | None = None, *, page_numbers=None) -> tuple[dict, str]:
     """Decide per page whether the native text layer can be trusted. Returns
     ({page_number: text} for the pages that keep it, a one-line explanation).
     Pages scoring under the threshold, or with no text, are left out (-> OCR).
     One sampled page is also OCRed and compared word-for-word with its text
     layer; if they disagree the whole layer is distrusted, because a corrupted
     font encoding usually affects the entire document."""
-    scores = {pn: page_quality(t) for pn, t in enumerate(page_texts, start=1)}
-    keep = {pn: page_texts[pn - 1] for pn, q in scores.items() if q >= threshold}
+    if page_numbers is None:
+        page_numbers = range(1, len(page_texts) + 1)
+    scores = {pn: page_quality(page_texts[pn - 1]) if pn <= len(page_texts) else 0
+              for pn in page_numbers}
+    midpoint = (page_numbers[0] + page_numbers[-1] - 1) // 2 if page_numbers else 0
+    keep = {pn: page_texts[pn - 1] for pn, q in scores.items() if pn <= len(page_texts) and q >= threshold}
     bad = sorted(set(scores) - set(keep))
     note = f"{len(keep)}/{len(scores)} pages pass the text-layer check"
     if keep and crosscheck:
-        sample = min(keep, key=lambda pn: (scores[pn], abs(pn - len(scores) // 2)))
+        sample = min(keep, key=lambda pn: (scores[pn], abs(pn - midpoint)))
         try:
             overlap = word_overlap(keep[sample], ocr_one_page(
                 pdf_path, sample, 150, lang, tmp_root, tesseract=tesseract))
@@ -1216,7 +1238,7 @@ def render_page_guarded(base_page, body_size, options, render_document, verbose=
 
 def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int | None, *,
                       page_markers=True, page_breaks=False, verbose=0, native_pdf: Path | None = None,
-                      strip_edges=True, provenance=True):
+                      strip_edges=True, provenance=True, page_numbers=None):
     """Whole-document Markdown. Pages in ocr_tsv (page -> Tesseract TSV) are OCR pages; every
     other page is read from its native text layer (PyMuPDF), so a PDF may mix both."""
     pymupdf = require_markdown_deps()
@@ -1225,10 +1247,12 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
     from m1ck4_pdfmd.render import render_document
 
     pymupdf.TOOLS.mupdf_display_errors(False)
-    last = min(total, page_limit) if page_limit else total
+    if page_numbers is None:
+        last = min(total, page_limit) if page_limit else total
+        page_numbers = range(1, last + 1)
     pages = []
     with pymupdf.open(native_pdf or pdf_path) as doc:
-        for pn in range(1, last + 1):
+        for pn in page_numbers:
             pages.append(tsv_to_pagetext(ocr_tsv[pn]) if pn in ocr_tsv
                          else pdf_page_pagetext(doc[pn - 1]))
     expand_ligatures(pages)
@@ -1247,12 +1271,12 @@ def pages_to_markdown(pdf_path: Path, total: int, ocr_tsv: dict, page_limit: int
 
     labels = pdf_page_labels(pdf_path) if page_markers else {}
     parts, simplified = [], 0
-    for pn, (page, body) in enumerate(zip(pages, body_sizes), start=1):
+    for pn, page, body in zip(page_numbers, pages, body_sizes):
         md, stage, _ = render_page_guarded(page, body, options, render_document,
                                            verbose, f"page {pn}")
         simplified += bool(stage)
         head = []
-        if page_breaks and pn > 1:
+        if page_breaks and parts:
             head.append("---")
         if page_markers:
             head.append(page_marker_comment(pn, labels))
@@ -1279,8 +1303,8 @@ def markdown_stats(md: str) -> str:
 
 
 def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
-                 tesseract: str | None = None) -> Path:
-    """Run OCRmyPDF over the whole PDF and return the OCRed copy (its text layer is then read natively)."""
+                 tesseract: str | None = None, page_numbers=None) -> Path:
+    """Run OCRmyPDF and return the OCRed copy for native text extraction."""
     exe = shutil.which("ocrmypdf")
     if exe is None:
         raise RuntimeError("--ocr ocrmypdf needs ocrmypdf (brew install ocrmypdf, or pipx install ocrmypdf)")
@@ -1294,7 +1318,15 @@ def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
         if not command.exists():
             command.symlink_to(tesseract)
         env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", os.defpath)}
-    result = subprocess.run([exe, "--force-ocr", "-l", lang, str(pdf_path), str(out)],
+    pages_arg = []
+    if page_numbers is not None:
+        from itertools import groupby
+        spans = []
+        for _, group in groupby(enumerate(page_numbers), key=lambda item: item[1] - item[0]):
+            run = [number for _, number in group]
+            spans.append(str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}")
+        pages_arg = ["--pages", ",".join(spans)]
+    result = subprocess.run([exe, "--force-ocr", "-l", lang, *pages_arg, str(pdf_path), str(out)],
                             capture_output=True, text=True, env=env)
     if result.returncode != 0 or not out.exists():
         lines = (result.stderr or result.stdout).strip().splitlines()
@@ -1306,7 +1338,7 @@ def pdf_assets_dir(md_path: Path) -> Path:
     return md_path.with_name(md_path.stem + "_assets")
 
 
-def export_pdf_images(pdf_path: Path, md_path: Path, md_text: str, limit: int,
+def export_pdf_images(pdf_path: Path, md_path: Path, md_text: str, page_numbers,
                       assets_dir: Path, exported: set[Path]) -> str:
     """Export embedded images as PNGs and append links relative to the Markdown."""
     from m1ck4_pdfmd.pipeline import _append_image_refs
@@ -1320,7 +1352,8 @@ def export_pdf_images(pdf_path: Path, md_path: Path, md_text: str, limit: int,
 
     mapping = {}
     with pymupdf.open(pdf_path) as doc:
-        for page_index in range(limit):
+        for pn in page_numbers:
+            page_index = pn - 1
             for idx, image in enumerate(doc[page_index].get_images(full=True), start=1):
                 target = assets_dir / f"img_{page_index + 1:03d}_{idx:02d}.png"
                 if target in exported:
@@ -1428,6 +1461,8 @@ def main():
                           "references to them")
     ap.add_argument("--extract-images", type=Path, metavar="DIR",
                      help="--export-images with a specified folder (PDF to Markdown)")
+    ap.add_argument("--pages", metavar="SPEC",
+                     help="PDF pages in document order, e.g. 1,3,5-8 or 7- (default: all)")
     ap.add_argument("--page-breaks", action="store_true",
                      help="Markdown output: put a '---' rule between pages")
     ap.add_argument("--preview-only", action="store_true",
@@ -1668,21 +1703,6 @@ def main():
         out_path = output_for(source, extension)
         out_path.write_text(text, encoding="utf-8")
         return out_path.name
-    if args.log is not None:
-        log_path = args.meta_dir / "batchocr.log" if args.log == "" else Path(args.log).expanduser().resolve()
-        enable_logging(log_path)
-    if args.archive_dir:
-        args.archive_dir.mkdir(parents=True, exist_ok=True)
-    if args.stdout:
-        # Every plain print() from here on lands on stderr (still captured by
-        # --log's Tee, if that's active) so real stdout carries only the text
-        # written explicitly via sys.__stdout__ -- safe to pipe.
-        sys.stdout = sys.stderr
-    if args.quiet:
-        # real --stdout text goes through sys.__stdout__; a --log file still records everything
-        quiet_out = open(os.devnull, "w")
-        sys.stdout = Tee(quiet_out, sys.stdout.logfile) if isinstance(sys.stdout, Tee) else quiet_out
-
     if is_dir_mode:
         # Natural (numeric-aware) sort so a folder of page images -- page2.png,
         # page10.png, ... -- merges back together in the right page order.
@@ -1711,6 +1731,11 @@ def main():
         else:
             other_files.append(f)
 
+    if args.pages is not None:
+        non_pdfs = [f.name for f in all_files if f.suffix.lower() not in PDF_EXT]
+        if non_pdfs:
+            ap.error(f"--pages applies only to PDFs: {', '.join(non_pdfs)}")
+
     if md_mode and args.extract_images is not None:
         args.extract_images = args.extract_images.expanduser().resolve()
         if args.export_images and pdf_files:
@@ -1721,13 +1746,38 @@ def main():
                 if args.extract_images != default_assets:
                     ap.error(f"--extract-images disagrees with --export-images: expected {default_assets}")
 
+    pdf_selections = {}
+    if args.pages is not None and pdf_files:
+        check_pdf_tools(tesseract)
+        # Validate the whole batch before opening any document outputs.
+        for pdf in pdf_files:
+            try:
+                pdf_selections[pdf] = select_pdf_pages(args.pages, pdf_page_count(pdf))
+            except ValueError as exc:
+                ap.error(f"{pdf.name}: {exc}")
+
+    if args.log is not None:
+        log_path = args.meta_dir / "batchocr.log" if args.log == "" else Path(args.log).expanduser().resolve()
+        enable_logging(log_path)
+    if args.archive_dir:
+        args.archive_dir.mkdir(parents=True, exist_ok=True)
+    if args.stdout:
+        # Every plain print() from here on lands on stderr (still captured by
+        # --log's Tee, if that's active) so real stdout carries only the text
+        # written explicitly via sys.__stdout__ -- safe to pipe.
+        sys.stdout = sys.stderr
+    if args.quiet:
+        # real --stdout text goes through sys.__stdout__; a --log file still records everything
+        quiet_out = open(os.devnull, "w")
+        sys.stdout = Tee(quiet_out, sys.stdout.logfile) if isinstance(sys.stdout, Tee) else quiet_out
+
     check_tools(
         need_pandoc=bool(pandoc_files or office_files or calibre_files),
         need_calibre=bool(calibre_files),
         need_soffice=bool(libreoffice_files) or any(
             engine_for.get(f.suffix.lower()) == "libreoffice" for f in office_files),
     )
-    if pdf_files:
+    if pdf_files and args.pages is None:
         check_pdf_tools(tesseract)
     if image_files:
         check_image_tools(tesseract)
@@ -1935,13 +1985,13 @@ def main():
 
     exported_images = set()
 
-    def finish_pdf(pdf, pages, texts, tsv, started, kind, native_pdf=None):
+    def finish_pdf(pdf, page_numbers, texts, tsv, started, kind, native_pdf=None):
         """Assemble one PDF's output from its page results and send it where it belongs.
         texts: {page: text} for native pages (plain text) -- tsv: {page: Tesseract TSV} for OCR pages."""
-        limit = min(pages, 3) if args.preview_only else pages
+        count = len(page_numbers)
         if md_mode:
             text, st = pages_to_markdown(
-                pdf, pages, tsv, limit if args.preview_only else None,
+                pdf, count, tsv, None, page_numbers=page_numbers,
                 page_markers=not args.no_page_markers, page_breaks=args.page_breaks,
                 verbose=args.verbose, native_pdf=native_pdf, strip_edges=not args.keep_headers,
                 provenance=not args.no_provenance,
@@ -1953,7 +2003,7 @@ def main():
                 else:
                     md_path = output_for(pdf, ".md")
                     assets = args.extract_images or pdf_assets_dir(md_path).resolve()
-                    text = export_pdf_images(pdf, md_path, text, limit, assets, exported_images)
+                    text = export_pdf_images(pdf, md_path, text, page_numbers, assets, exported_images)
             if st["simplified"]:
                 print(f"[md] {pdf.name}: {st['simplified']} page(s) rendered without table/math "
                       "detection to keep all their text")
@@ -1963,8 +2013,8 @@ def main():
             text = assemble_pages(pdf, {**texts, **tsv},
                                   page_markers=bool(tsv) or not args.no_page_markers)
         label = route_output(pdf, pdf_ext, text)
-        manifest_entries[pdf] = (".pdf", limit, len(text.split()), text[:300].replace("\n", " "), label)
-        print(f"[done, {kind}] {pdf.name} -> {label} ({len(text)} chars, {limit} pages)"
+        manifest_entries[pdf] = (".pdf", count, len(text.split()), text[:300].replace("\n", " "), label)
+        print(f"[done, {kind}] {pdf.name} -> {label} ({len(text)} chars, {count} pages)"
               f" | time {format_duration(time.monotonic() - started)}")
         completed_sources.append(pdf)
         archive_source(pdf, args.archive_dir)
@@ -1974,48 +2024,54 @@ def main():
     native_src = {}   # pdf -> PDF whose text layer supplies those pages (differs under --ocr ocrmypdf)
     run_tmp_root = Path(tempfile.mkdtemp(prefix="batchocr-run-"))
     for pdf in pending_pdfs:
-        pages = pdf_page_count(pdf)
-        if pages == 0:
+        page_numbers = pdf_selections.get(pdf)
+        if page_numbers is None:
+            page_numbers = range(1, pdf_page_count(pdf) + 1)
+        if not page_numbers:
             print(f"[warn] {pdf.name}: pdfinfo reported 0 pages (encrypted or damaged?), skipping",
                   file=sys.stderr)
             failed_files.append(pdf)
             continue
         if args.preview_only:
-            pages = min(pages, 3)
+            page_numbers = page_numbers[:3]
 
         file_started = time.monotonic()
         keep, src = {}, pdf
         if args.ocr == "ocrmypdf":
             try:
                 src = run_ocrmypdf(pdf, args.lang, run_tmp_root,
-                                   tesseract if args.tesseract_path is not None else None)
+                                   tesseract if args.tesseract_path is not None else None,
+                                   page_numbers if args.pages is not None else None)
             except RuntimeError as exc:
                 print(f"[warn] {pdf.name}: {exc}; skipped", file=sys.stderr)
                 failed_files.append(pdf)
                 continue
-            keep = dict(enumerate(native_pages(src)[:pages], start=1))
-            print(f"[hybrid] {pdf.name}: OCRmyPDF text layer for all {pages} pages")
+            native = native_pages(src)
+            keep = {pn: native[pn - 1] for pn in page_numbers if pn <= len(native)}
+            print(f"[hybrid] {pdf.name}: OCRmyPDF text layer for {len(page_numbers)} pages")
         elif args.ocr == "off":
-            keep = dict(enumerate(native_pages(pdf, layout=args.layout)[:pages], start=1))
+            native = native_pages(pdf, layout=args.layout)
+            keep = {pn: native[pn - 1] if pn <= len(native) else "" for pn in page_numbers}
             empty = [pn for pn, t in keep.items() if page_quality(t) < args.quality_threshold]
-            print(f"[hybrid] {pdf.name}: --ocr off, native text for all {pages} pages"
+            print(f"[hybrid] {pdf.name}: --ocr off, native text for {len(page_numbers)} pages"
                   + (f" ({len(empty)} without a usable text layer: {format_page_list(empty)})" if empty else ""))
         elif not (args.full_ocr or args.ocr == "tesseract"):
             keep, note = plan_native_pages(
-                pdf, native_pages(pdf, layout=args.layout)[:pages], args.quality_threshold,
+                pdf, native_pages(pdf, layout=args.layout), args.quality_threshold,
                 args.lang, run_tmp_root, crosscheck=not args.no_ocr_check, tesseract=tesseract,
+                page_numbers=page_numbers,
             )
             print(f"[hybrid] {pdf.name}: {note}")
-        ocr_pages = [p for p in range(1, pages + 1) if p not in keep]
+        ocr_pages = [p for p in page_numbers if p not in keep]
 
         if not ocr_pages:
-            finish_pdf(pdf, pages, keep, {}, file_started,
+            finish_pdf(pdf, page_numbers, keep, {}, file_started,
                        "OCRmyPDF" if args.ocr == "ocrmypdf" else "native", native_pdf=src)
         else:
             native_kept[pdf] = keep
             native_src[pdf] = src
             for p in ocr_pages:
-                tasks.append((pdf, p, pages))
+                tasks.append((pdf, p, page_numbers))
 
     if tasks:
         n_files = len({t[0] for t in tasks})
@@ -2024,9 +2080,9 @@ def main():
 
         pending_counts = {}
         pdf_pages = {}
-        for pdf, p, pages in tasks:
+        for pdf, p, page_numbers in tasks:
             pending_counts[pdf] = pending_counts.get(pdf, 0) + 1
-            pdf_pages[pdf] = pages
+            pdf_pages[pdf] = page_numbers
         page_results = {pdf: {} for pdf in pending_counts}
 
         total = len(tasks)

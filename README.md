@@ -205,7 +205,11 @@ same here: `--output`, `--ocr {off,auto,tesseract,ocrmypdf}`, `--lang`,
 `--export-images` (images to `<name>_assets/` beside the Markdown, links appended),
 `--extract-images DIR` (the same export into DIR, created if missing. Use both
 flags together only when DIR matches the default asset folder),
-`--page-breaks`, `--preview-only` (first 3 pages), `--no-progress`, `-q`,
+`--pages SPEC` (PDF only, in text or Markdown mode, defaults to all pages).
+Use 1-based numbers and inclusive ranges such as `1,3,5-8` or `7-` for
+page 7 to the end. Repeated pages appear once, in document order.
+Markers retain the original page numbers. `--preview-only` uses the first
+3 selected pages. Other flags include `--page-breaks`, `--no-progress`, `-q`,
 `-v`, `--stats`, `--no-color`, `--version`. Differences: `--ocr` defaults to
 `auto` (the per-page hybrid) rather than `off`; `-s` is still `--stdout`,
 `-c` `--concat` and `-j` `--jobs`; `--ocr` and the other options also work in

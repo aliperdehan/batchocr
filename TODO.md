@@ -5,8 +5,6 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- [ ] `--pages 1,3,5-8`: only these pages of a PDF, in text and Markdown mode (a page number out of range is an error that
-  names the range).
 - [ ] Standard input: `-` as the input reads one document from stdin and writes to stdout (the format is sniffed, or
   `--from` says it).
 - [ ] URL inputs: `https://...` (and `http://`) are downloaded to a temporary file, then handled like a local file. No new

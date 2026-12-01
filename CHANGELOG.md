@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## 1.3.2 — 2026-12-01
+
+- **Select PDF pages with `--pages SPEC`.** Text and Markdown previously processed the entire PDF unless
+  preview was enabled. The option accepts 1-based numbers, inclusive ranges, and open ranges such as `7-`.
+  Page markers retain their original numbers. The batch is validated before output is written.
+  CLI tests cover both modes, selected image exports, out-of-range pages and non-PDF inputs.
+
 ## 1.3.1 — 2026-12-01
 
 - **Choose a PDF image export folder with `--extract-images DIR`.** Previously `--export-images` always used

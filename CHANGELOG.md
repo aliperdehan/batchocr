@@ -23,23 +23,26 @@ Newest first. History before 1.1.0 was not tracked.
 
 ## 1.3.7 — 2026-12-01
 
-- **Render a wrapped figure caption as one paragraph.** PDFs can store each caption line in a separate block.
-  Markdown joins adjacent continuation blocks of the same size and renders the caption as prose between body
-  paragraphs. The generated PDF test checks a three-line caption and the paragraph that follows it.
+- **Render a wrapped figure caption as one paragraph.** PDFs can store each caption line
+  in a separate block. Markdown joins adjacent continuation blocks of the same size and
+  renders the caption as prose between body paragraphs. The generated PDF test checks a
+  three-line caption and the paragraph that follows it.
 
 ## 1.3.6 — 2026-12-01
 
-- **Keep PDF figure captions in page order.** Captions stored after the body used to appear at the end of the page.
-  Markdown places labelled figure captions using their text block coordinates, while keeping the body in its
-  original reading order. A generated PDF test includes an image, a late-written caption and a second column.
+- **Keep PDF figure captions in page order.** Captions stored after the body used to
+  appear at the end of the page. Markdown places labelled figure captions using their text
+  block coordinates, while keeping the body in its original reading order. A generated PDF
+  test includes an image, a late-written caption and a second column.
 
 ## 1.3.5 — 2026-12-01
 
-- **Accept HTTP and HTTPS document URLs.** Previously URLs were treated as local paths. Downloads
-  are temporary and detected by content. The URL path supplies the output name, or `download` when empty.
-  Credentials and redirects to other schemes are refused. `--max-download-mb N` defaults to 100 MiB
-  and `--download-timeout SECONDS` sets a socket timeout that defaults to 60 seconds. Tests cover
-  validation, bounded streaming and redirects, plus loopback downloads and cleanup when binding is available.
+- **Accept HTTP and HTTPS document URLs.** Previously URLs were treated as local paths.
+  Downloads are temporary and detected by content. The URL path supplies the output name,
+  or `download` when empty. Credentials and redirects to other schemes are refused.
+  `--max-download-mb N` defaults to 100 MiB and `--download-timeout SECONDS` sets a socket
+  timeout that defaults to 60 seconds. Tests cover validation, bounded streaming and
+  redirects, plus loopback downloads and cleanup when binding is available.
 
 ## 1.3.4 — 2026-12-01
 
@@ -50,52 +53,62 @@ Newest first. History before 1.1.0 was not tracked.
 
 ## 1.3.3 — 2026-12-01
 
-- **Protect folder outputs in both modes.** Both already scanned the top level and merged by default.
-  With an output directory, same-stem documents could silently skip or replace one another. Single-output
-  names are now checked against one another and against the inputs before conversion. CLI tests cover both
-  modes, non-recursive selection, the default merge, separate outputs and name collisions.
+- **Protect folder outputs in both modes.** Both already scanned the top level and merged
+  by default. With an output directory, same-stem documents could silently skip or replace
+  one another. Single-output names are now checked against one another and against the
+  inputs before conversion. CLI tests cover both modes, non-recursive selection, the
+  default merge, separate outputs and name collisions.
 
 ## 1.3.2 — 2026-12-01
 
-- **Select PDF pages with `--pages SPEC`.** Text and Markdown previously processed the entire PDF unless
-  preview was enabled. The option accepts 1-based numbers, inclusive ranges, and open ranges such as `7-`.
-  Page markers retain their original numbers. The batch is validated before output is written.
-  CLI tests cover both modes, selected image exports, out-of-range pages and non-PDF inputs.
+- **Select PDF pages with `--pages SPEC`.** Text and Markdown previously processed the
+  entire PDF unless preview was enabled. The option accepts 1-based numbers, inclusive
+  ranges, and open ranges such as `7-`. Page markers retain their original numbers. The
+  batch is validated before output is written. CLI tests cover both modes, selected image
+  exports, out-of-range pages and non-PDF inputs.
 
 ## 1.3.1 — 2026-12-01
 
-- **Choose a PDF image export folder with `--extract-images DIR`.** Previously `--export-images` always used
-  `<output-stem>_assets/` next to the Markdown output. The new option creates DIR if needed and links to
-  it from the Markdown. Both options can be supplied when their folders agree. The CLI test checks
-  custom and default folders, relative links and conflicting options.
+- **Choose a PDF image export folder with `--extract-images DIR`.** Previously
+  `--export-images` always used `<output-stem>_assets/` next to the Markdown output. The
+  new option creates DIR if needed and links to it from the Markdown. Both options can be
+  supplied when their folders agree. The CLI test checks custom and default folders,
+  relative links and conflicting options.
 
 ## 1.3.0 — 2026-12-01
 
-- **Select the Tesseract executable with `--tesseract-path FILE`.** Previously OCR always used the program on PATH.
-  Relative filenames resolve from the current directory. An invalid executable exits with status 2.
-  The CLI test checks language discovery, image OCR and invalid paths with a generated executable.
+- **Select the Tesseract executable with `--tesseract-path FILE`.** Previously OCR always
+  used the program on PATH. Relative filenames resolve from the current directory. An
+  invalid executable exits with status 2. The CLI test checks language discovery, image
+  OCR and invalid paths with a generated executable.
 
 ## 1.2.6 — 2026-10-16
 
-- **Office lock files are skipped.** `~$name.docx` (the few bytes Word leaves while a document is open) is no document:
-  it is ignored in a directory run and among explicit inputs, with a `[skip]` line. It used to stop the whole batch with
-  "couldn't unpack docx container".
-- **Office files from some generators now convert.** On the pandoc errors "Found content after root element ... \65279"
-  and "Entry not found: /...", batchocr converts a mended copy and prints `[fix]`: a UTF-8 byte-order mark at the start of
-  XML parts is removed, and absolute relationship targets in `.rels` parts are made relative (`repair_office_zip`).
-  Tests: `tests/test_office.py`.
-- Known: a deck mended this way can still come out as empty slides (see CLAUDE.md, known gaps for Office files).
+- **Office lock files are skipped.** `~$name.docx` (the few bytes Word leaves while a
+  document is open) is no document: it is ignored in a directory run and among explicit
+  inputs, with a `[skip]` line. It used to stop the whole batch with "couldn't unpack docx
+  container".
+- **Office files from some generators now convert.** On the pandoc errors "Found content
+  after root element ... \65279" and "Entry not found: /...", batchocr converts a mended
+  copy and prints `[fix]`: a UTF-8 byte-order mark at the start of XML parts is removed,
+  and absolute relationship targets in `.rels` parts are made relative
+  (`repair_office_zip`). Tests: `tests/test_office.py`.
+- Known: a deck mended this way can still come out as empty slides (see CLAUDE.md, known
+  gaps for Office files).
 
 ## 1.2.5 — 2026-10-08
 
-- **Plain text to Markdown**: `batchocr notes.txt --to md` writes `notes.md` with headings (capitals, `1.2 Title`,
-  underlines, `Chapter N`), bullet, numbered and lettered lists, tables from columns separated by runs of spaces, indented
-  blocks as code and paragraphs re-flowed from hard-wrapped lines (new module `batchocr_txt.py`, no dependency; off unless
-  `--to md` is given). `--txt-structure auto|force|off`.
-- Two promises, tested: the letters and digits of the output are the input's (checked on every file; plain paragraphs
-  if it fails), and a text that measures as garbled (letters and digits under 60% of the characters, replacement or control
-  characters, over 60% very short lines, one-letter words, an implausible average word length) is given paragraphs only,
-  with the rule printed. A synthetic benchmark of typed documents keeps structure recall above 97% with under 2% invented.
+- **Plain text to Markdown**: `batchocr notes.txt --to md` writes `notes.md` with headings
+  (capitals, `1.2 Title`, underlines, `Chapter N`), bullet, numbered and lettered lists,
+  tables from columns separated by runs of spaces, indented blocks as code and paragraphs
+  re-flowed from hard-wrapped lines (new module `batchocr_txt.py`, no dependency; off
+  unless `--to md` is given). `--txt-structure auto|force|off`.
+- Two promises, tested: the letters and digits of the output are the input's (checked on
+  every file; plain paragraphs if it fails), and a text that measures as garbled (letters
+  and digits under 60% of the characters, replacement or control characters, over 60% very
+  short lines, one-letter words, an implausible average word length) is given paragraphs
+  only, with the rule printed. A synthetic benchmark of typed documents keeps structure
+  recall above 97% with under 2% invented.
 
 ## 1.2.4 — 2026-10-07
 

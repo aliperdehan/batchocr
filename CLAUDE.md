@@ -23,6 +23,12 @@ entry in the same commit, following the pattern pdfmd uses. History before
 1.1.0 is not tracked and should not be backfilled: reconstructing intent from
 old backup diffs alone is unreliable.
 
+**Which commit gets what (the author, 2026-12-14; the same rule in pdfmd, nulabreport and irspec):** a shipped change
+bumps the patch and adds its `## X.Y.Z` entry. A commit that changes only tests (or scripts under `tests/`) keeps
+`BATCHOCR_VERSION` and gets a LETTERED entry under the current version (`## 1.3.10a`, then `b`, `c`), with its
+"Pre-edit state" line. A documentation-only commit (README, TODO.md, docs, this file) gets no bump, no entry and no
+lettered entry.
+
 **Releasing:** a release is the commit that bumps `BATCHOCR_VERSION` and adds its changelog entry, followed by an
 annotated tag `vX.Y.Z` on that commit, made at once (not weeks later), then `git push origin main vX.Y.Z`; a push needs the
 author's go. pdfmd installs batchocr from that tag (`BATCHOCR_TAG` in pdfmd's `lib/pdfmd_routing/__init__.py`), so the tag

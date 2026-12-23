@@ -91,8 +91,8 @@ images, and any hand-transcribed ground truth for scans.
 
 ## Benchmark harness (intentionally outside the repo)
 
-The harness used to choose and tune the Markdown design lives in
-`~/Downloads/batchocr-md-bench` (scripts `corpus.py`, `runbench.py`,
+The harness used to choose and tune the Markdown design was kept in
+`~/Downloads/batchocr-md-bench` (no longer there on 2026-12-23; scripts `corpus.py`, `runbench.py`,
 `score.py`, `run_new.py`, plus `scores.json` and the raw outputs). It is not in
 the repo on purpose: its corpus is ~30 MB of real documents (never committed),
 the scripts hardcode absolute paths, and they need a separate venv and a clone
@@ -121,5 +121,5 @@ What to remember when reading or reproducing its numbers:
 ## Location
 
 The real file is `~/dev/py/batchocr/batchocr.py`.
-`~/dev/python-projects/batchocr.py` is a symlink to it, kept because a
-shell alias invokes that path; don't remove it.
+`~/dev/python-projects/batchocr.py` is an old symlink to it; the shell alias
+now calls the real file.

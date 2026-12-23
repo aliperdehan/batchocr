@@ -89,17 +89,14 @@ images, and any hand-transcribed ground truth for scans.
 ## Known gaps (Office files, as of 1.2.6)
 - pptx/docx output is `.md`, pdf output `.txt` (same stem): two sources with one stem in one folder overwrite each other.
 
-## Benchmark harness (intentionally outside the repo)
+## Benchmark harness (deleted)
 
-The harness used to choose and tune the Markdown design was kept in
-`~/Downloads/batchocr-md-bench` (no longer there on 2026-12-23; scripts `corpus.py`, `runbench.py`,
-`score.py`, `run_new.py`, plus `scores.json` and the raw outputs). It is not in
-the repo on purpose: its corpus is ~30 MB of real documents (never committed),
-the scripts hardcode absolute paths, and they need a separate venv and a clone
-of M1ck4/pdfmd. Its README has the setup. If you rebuild it, keep it outside
-the repo, or make it path-independent with a synthetic corpus before adding it.
+The harness used to choose and tune the Markdown design was kept outside the
+repo and has been deleted; only the lessons below remain. If you rebuild it,
+keep its corpus of real documents out of the repo, or make it path-independent
+with a synthetic corpus before adding it.
 
-What to remember when reading or reproducing its numbers:
+What to remember when reading its old numbers or rebuilding it:
 
 - Ground truth is PyMuPDF stream order, so batchocr's native-text path scores
   0.0 WER / 1.0 F1 *by construction*. That is not evidence; order is judged on

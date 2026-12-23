@@ -64,8 +64,8 @@ echo 'alias batchocr="python3 ~/batchocr/batchocr.py"' >> ~/.zshrc   # or ~/.bas
 Or install the command with pip, straight from a release tag (not on PyPI):
 
 ```sh
-pip install "git+https://github.com/aliperdehan/batchocr.git@v1.2.1"
-pip install "batchocr[md] @ git+https://github.com/aliperdehan/batchocr.git@v1.2.1"   # with PDF -> Markdown
+pip install "git+https://github.com/aliperdehan/batchocr.git@v1.3.14"
+pip install "batchocr[md] @ git+https://github.com/aliperdehan/batchocr.git@v1.3.14"   # with PDF -> Markdown
 ```
 
 PDF to Markdown needs **PyMuPDF** (`pip install pymupdf`, which is what the
@@ -154,6 +154,8 @@ current directory. The default is `tesseract` on PATH. A missing or non-executab
 ```sh
 batchocr inbox/ --quality-threshold 0.85   # OCR more readily (default 0.75)
 batchocr inbox/ --no-ocr-check             # skip the sampled-page OCR cross-check (faster)
+batchocr inbox/ --ocr-check-confidence 70  # words Tesseract must be this sure of count in that check (default 80)
+batchocr inbox/ --ocr-check-share 0.5      # share of such words the check needs to judge a page (default 0.3)
 batchocr paper.pdf --layout                # old `pdftotext -layout` rows instead of reading order
 batchocr old-scan.pdf --full-ocr           # always OCR, ignoring any text layer
 batchocr inbox/ --dpi 400                  # sharper rendering for small print (default 300)
@@ -166,6 +168,13 @@ with a broken font encoding (symbols and accented junk where the words should
 be) fails the character check, and a layer that looks like words but does not
 match the page fails the OCR cross-check, so those PDFs fall back to OCR
 automatically.
+
+The cross-check reads one page in the `--lang` language and compares only the
+words Tesseract is sure of. When it is sure of too few, because that language
+cannot read the page (a Russian PDF with the default `eng`) or the scan is very
+poor, the check proves nothing: the PDF's own text is kept, and the note names
+the `--lang` to use. Pages without text of their own still need the right
+`--lang`.
 
 Native text comes out in reading order (the exact text can differ a little
 with and without PyMuPDF installed, because the two readers format and order

@@ -5,9 +5,8 @@ belong in the changelog entry or in `CLAUDE.md`, not here.
 
 ## The 1.3 line (opened by 1.3.0; every later change in the line is a patch)
 
-- Fix: a PDF with a good Russian or Kazakh text layer comes out as OCR gibberish, reported as done. `plan_native_pages`
-  compares the layer with an OCR sample in `--lang` (`eng` by default), and no word matches. Keep the layer when that
-  language cannot write its script, and name the `--lang` to give. Until then: `--lang rus+kaz` or `--ocr off`.
+- A scanned page read in the wrong language (`--lang`) comes out as gibberish and is reported as done. Tesseract's own
+  confidence shows it (v1.3.14 uses it for the text-layer check): warn, and name the page.
 
 ## Not in the 1.3 line
 

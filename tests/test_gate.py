@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import batchocr as B
@@ -126,6 +127,95 @@ class CrossCheckTests(unittest.TestCase):
         keep, note = self.plan(garbage)
         self.assertEqual(keep, {}, note)
         self.assertIn("corrupt", note)
+
+
+RUSSIAN = ("Концентрация раствора определяется отношением количества растворённого вещества к объёму всего раствора "
+           "и обычно выражается в молях на литр. Каждое измерение в этом отчёте было повторено три раза. ")
+KAZAKH = ("Ерітіндінің концентрациясы еріген заттың мөлшерінің бүкіл ерітіндінің көлеміне қатынасымен анықталады және "
+          "әдетте литрге мольмен өрнектеледі. Бұл есептегі әрбір өлшеу үш рет қайталанды. ")
+ENGLISH = ("The concentration of a solution is defined as the ratio of the amount of dissolved substance to the volume "
+           "of the whole solution, and it is usually given in moles per litre. ")
+
+
+def tsv(*words) -> str:
+    """Tesseract's TSV for (word, confidence) pairs on one line of a page."""
+    head = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    return head + "".join(f"5\t1\t1\t1\t1\t{n}\t0\t0\t9\t9\t{c}\t{w}\n" for n, (w, c) in enumerate(words, 1))
+
+
+class UnsureOcrTests(unittest.TestCase):
+    """OCR in a language that cannot read the page proves nothing about the page's own text."""
+
+    def plan(self, layer, ocr, lang="eng", pages=None, **kwargs):
+        with patch.object(B, "ocr_one_page", return_value=ocr):
+            return B.plan_native_pages(Path("x.pdf"), pages or [layer], 0.75, lang, Path("."), **kwargs)
+
+    def test_only_sure_words_are_compared(self):
+        words, share = B.sure_words(tsv(("Solution", 96), ("KOHWeH", 41), ("of", 99), ("moles", 80)), 80)
+        self.assertEqual(words, ["solution", "moles"])
+        self.assertAlmostEqual(share, 2 / 3)
+        self.assertEqual(B.sure_words(tsv(), 80), ([], 0.0))
+
+    def test_gibberish_the_ocr_is_unsure_of_does_not_reject_the_text(self):
+        keep, note = self.plan(RUSSIAN, tsv(*[("KOHLeHTpaljvad", 44)] * 9, ("Kaxkyoe", 85)))
+        self.assertEqual(keep, {1: RUSSIAN}, note)
+        self.assertIn("--lang eng cannot read", note)
+        self.assertIn("use --lang rus", note)
+
+    def test_the_language_named_fits_the_text(self):
+        unsure = tsv(*[("xxxx", 10)] * 5)
+        self.assertIn("use --lang kaz+rus", self.plan(KAZAKH, unsure)[1])
+        self.assertIn("use --lang eng", self.plan(ENGLISH, unsure, lang="rus")[1])
+        self.assertNotIn("use --lang", self.plan(ENGLISH, unsure)[1])       # a poor scan in the right language
+        self.assertNotIn("use --lang", self.plan(KAZAKH, unsure, lang="rus+kaz")[1])
+
+    def test_broken_text_is_still_rejected_when_the_ocr_is_sure(self):
+        broken = RUSSIAN.encode("cp1251").decode("latin-1")
+        self.assertGreater(B.page_quality(broken), 0.75)                    # only the OCR check can find it
+        keep, note = self.plan(broken, tsv(*[(w, 96) for w in RUSSIAN.split()]), lang="rus")
+        self.assertEqual(keep, {}, note)
+        self.assertIn("corrupt", note)
+
+    def test_scanned_pages_still_go_to_ocr(self):
+        keep, note = self.plan(None, tsv(("xxxx", 10)), pages=[RUSSIAN, ""])
+        self.assertEqual(list(keep), [1])
+        self.assertIn("OCR for page 2", note)
+
+    def test_both_limits_are_settings(self):
+        ocr = tsv(*[("KOHLeHTpaljvad", 44)] * 9, ("Kaxkyoe", 85))
+        self.assertEqual(self.plan(RUSSIAN, ocr, check_confidence=40)[0], {})
+        self.assertEqual(self.plan(RUSSIAN, ocr, check_share=0)[0], {})
+
+    def test_chinese_is_compared_by_character(self):
+        self.assertEqual(B.word_overlap("溶液的浓度", "溶液 浓度"), 1.0)
+        self.assertEqual(B.word_overlap("溶液的浓度", "报告 测量"), 0.0)
+
+
+def languages() -> set:
+    if not shutil.which("tesseract"):
+        return set()
+    return set(B.run_text(["tesseract", "--list-langs"]).stdout.split())
+
+
+@unittest.skipUnless(pymupdf and shutil.which("pdftoppm") and {"eng", "rus"} <= languages(),
+                     "needs PyMuPDF, pdftoppm and Tesseract with eng and rus")
+class CyrillicPdfTests(unittest.TestCase):
+    def read(self, text, lang):
+        with tempfile.TemporaryDirectory() as td:
+            pdf = Path(td) / "p.pdf"
+            story, writer = pymupdf.Story(html=f"<p style='font-size:14pt'>{text}</p>"), pymupdf.DocumentWriter(str(pdf))
+            device = writer.begin_page(pymupdf.paper_rect("a4"))
+            story.place(pymupdf.paper_rect("a4") + (40, 40, -40, -40))
+            story.draw(device)
+            writer.end_page()
+            writer.close()
+            return B.plan_native_pages(pdf, B.native_pages(pdf), 0.75, lang, Path(td))
+
+    def test_a_good_text_layer_survives_the_wrong_language(self):
+        for text, lang in ((RUSSIAN, "eng"), (RUSSIAN, "rus"), (KAZAKH, "eng"), (KAZAKH, "rus"), (ENGLISH, "rus")):
+            with self.subTest(text=text[:20], lang=lang):
+                keep, note = self.read(text, lang)
+                self.assertEqual(list(keep), [1], note)
 
 
 if __name__ == "__main__":

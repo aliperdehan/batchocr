@@ -2,6 +2,22 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## v1.3.14 — 2026-12-23
+
+- **Keep a PDF's good text when OCR cannot read its language.** One page of a PDF is read by
+  OCR and compared with the PDF's own text, to find broken text layers. The OCR reads English
+  unless `--lang` says otherwise, so on a Russian, Kazakh or Greek PDF no word matched, and good
+  text was thrown away for gibberish, reported as done. The same happened to an English PDF
+  with `--lang rus`, and to a Kazakh one with `--lang rus`. Now only words that Tesseract reads
+  with a confidence of 80 or more count (`--ocr-check-confidence`), and when they are fewer
+  than 30% of the words (`--ocr-check-share`) the check gives no verdict: the text is kept and
+  the note names the `--lang` to use. Broken text is still rejected when the OCR is sure, for
+  example Russian stored as `Êîíöåíòðàöèÿ` read with `--lang rus`. Chinese and Japanese are
+  compared character by character. Compared on 45 real PDFs in Kazakh, Russian and English:
+  all ten Russian ones were thrown away before with the default language and are kept now, and
+  no text that was kept before is rejected.
+- The README's install command names this version; it still said v1.2.1.
+
 ## v1.3.13a — 2026-12-23
 
 - **Run the Windows separator test on every system.** It replaced `os.path` for the whole of

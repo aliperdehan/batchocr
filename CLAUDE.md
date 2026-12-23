@@ -82,6 +82,10 @@ Open by design or not yet done; check here before "fixing" any of them.
 - The OCR cross-check costs about 1 s per PDF in batch runs (`--no-ocr-check`).
   Its 0.30 overlap threshold came from 15 genuine typed samples (lowest 0.52)
   plus one synthetic garbage layer; a larger corpus could move it.
+  Since v1.3.14 only words read with confidence 80 or more count, and the check judges only when they are 30% of the
+  words. Measured on 45 real PDFs (Kazakh, Russian, English) and on made pages with blur, noise and tilt: right language
+  0.40 or more (0.62 on the real ones), wrong alphabet 0.29 or less, except two files in mixed languages (0.33 and
+  0.37), whose sure words matched the text.
 
 Not verified: Linux/Windows, Python 3.10/3.11 (tested on 3.12 and 3.14), the
 apt package names, password-protected PDFs (not prompted for; they fail with a

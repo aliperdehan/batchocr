@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.13"
+BATCHOCR_VERSION = "1.3.14"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -174,6 +174,8 @@ EDGE_ZONE = 0.12             # top/bottom share of a page where running headers 
 MIN_PAGES_HEADER_FOOTER = 4  # repeated header/footer removal needs at least this many pages
 MIN_PAGE_CHARS = 20          # fewer non-space characters than this = no usable text layer
 OCR_CHECK_MIN_OVERLAP = 0.3  # sampled-page word overlap below which the text layer is rejected
+OCR_CHECK_CONFIDENCE = 80    # Tesseract confidence (0-100) from which the check counts a word (--ocr-check-confidence)
+OCR_CHECK_MIN_SHARE = 0.3    # share of such words below which the OCR cannot judge the page (--ocr-check-share)
 
 import argparse
 import concurrent.futures as cf
@@ -579,13 +581,47 @@ def page_quality(text: str) -> float:
     return min(char_quality(text), word_quality(text))
 
 
+# A word for the OCR check: 3+ letters, or one Chinese or Japanese character (those scripts have no word spaces, and
+# Tesseract's TSV lists them in short pieces).
+_CHECK_WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]|[^\W\u3040-\u30ff\u3400-\u9fff]{3,}")
+
+
+def sure_words(tsv: str, confidence: float) -> tuple[list[str], float]:
+    """The words of a Tesseract TSV read with at least this confidence, and their share of all its words."""
+    words = []
+    for row in tsv.splitlines()[1:]:
+        f = row.split("\t")
+        if len(f) >= 12 and f[0] == "5":
+            words += [(w, float(f[10])) for w in _CHECK_WORD.findall(f[11].lower())]
+    sure = [w for w, conf in words if conf >= confidence]
+    return sure, (len(sure) / len(words) if words else 0.0)
+
+
+# The Tesseract language to name for a text, by the script most of its letters are in.
+_SCRIPT_LANGUAGE = {
+    "LATIN": "eng", "CYRILLIC": "rus", "GREEK": "ell", "HEBREW": "heb", "ARABIC": "ara", "DEVANAGARI": "hin",
+    "ARMENIAN": "hye", "GEORGIAN": "kat", "THAI": "tha", "HANGUL": "kor", "HIRAGANA": "jpn", "KATAKANA": "jpn",
+    "CJK": "chi_sim",
+}
+
+
+def language_hint(text: str, lang: str) -> str:
+    """The --lang to suggest for this text; "" when `lang` has it already or the script is not in the table."""
+    from collections import Counter
+    scripts = Counter(unicodedata.name(c, "?").split()[0] for c in text if c.isalpha())
+    hint = _SCRIPT_LANGUAGE.get(scripts.most_common(1)[0][0], "") if scripts else ""
+    if hint == "rus" and re.search("[әғқңұ]", text.lower()):
+        hint = "kaz+rus"
+    return "" if set(hint.split("+")) <= set(lang.split("+")) else hint
+
+
 def word_overlap(native: str, ocr: str) -> float:
     """Share of the OCR's words (3+ letters) that also occur in the native text.
     OCR can miss words, but a corrupted text layer cannot reproduce the page's words."""
-    ocr_words = re.findall(r"\w{3,}", ocr.lower())
+    ocr_words = _CHECK_WORD.findall(ocr.lower())
     if not ocr_words:
         return 1.0
-    have = set(re.findall(r"\w{3,}", native.lower()))
+    have = set(_CHECK_WORD.findall(native.lower()))
     return sum(w in have for w in ocr_words) / len(ocr_words)
 
 
@@ -622,13 +658,17 @@ def native_pages(pdf_path: Path, layout: bool = False) -> list[str]:
 
 def plan_native_pages(pdf_path: Path, page_texts: list[str], threshold: float,
                       lang: str, tmp_root: Path, crosscheck: bool = True,
-                      tesseract: str | None = None, *, page_numbers=None) -> tuple[dict, str]:
+                      tesseract: str | None = None, *, page_numbers=None,
+                      check_confidence: float = OCR_CHECK_CONFIDENCE,
+                      check_share: float = OCR_CHECK_MIN_SHARE) -> tuple[dict, str]:
     """Decide per page whether the native text layer can be trusted. Returns
     ({page_number: text} for the pages that keep it, a one-line explanation).
     Pages scoring under the threshold, or with no text, are left out (-> OCR).
     One sampled page is also OCRed and compared word-for-word with its text
     layer; if they disagree the whole layer is distrusted, because a corrupted
-    font encoding usually affects the entire document."""
+    font encoding usually affects the entire document. Only words the OCR is sure
+    of count, and when it is sure of too few (a --lang that cannot read the page,
+    a very poor scan) it proves nothing and the layer stays."""
     if page_numbers is None:
         page_numbers = range(1, len(page_texts) + 1)
     scores = {pn: page_quality(page_texts[pn - 1]) if pn <= len(page_texts) else 0
@@ -640,14 +680,20 @@ def plan_native_pages(pdf_path: Path, page_texts: list[str], threshold: float,
     if keep and crosscheck:
         sample = min(keep, key=lambda pn: (scores[pn], abs(pn - midpoint)))
         try:
-            overlap = word_overlap(keep[sample], ocr_one_page(
-                pdf_path, sample, 150, lang, tmp_root, tesseract=tesseract))
+            words, share = sure_words(ocr_one_page(
+                pdf_path, sample, 150, lang, tmp_root, True, tesseract), check_confidence)
+            overlap = word_overlap(keep[sample], " ".join(words))
         except Exception:
-            overlap = 1.0
-        if overlap < OCR_CHECK_MIN_OVERLAP:
+            overlap = share = 1.0
+        if share < check_share:
+            hint = language_hint(keep[sample], lang)
+            note += (f", OCR check skipped: --lang {lang} cannot read page {sample} (sure of {share:.0%} of the words), "
+                     "the PDF's own text is kept" + (f"; for this text use --lang {hint}" if hint else ""))
+        elif overlap < OCR_CHECK_MIN_OVERLAP:
             return {}, (f"OCR check on page {sample}: only {overlap:.0%} of its words are in the "
                         "text layer -> text layer is corrupt, using OCR")
-        note += f", OCR check on page {sample}: {overlap:.0%} word overlap"
+        else:
+            note += f", OCR check on page {sample}: {overlap:.0%} word overlap"
     if bad:
         note += f"; OCR for page{'s' if len(bad) > 1 else ''} {format_page_list(bad)}"
     return keep, note
@@ -1812,6 +1858,12 @@ def main():
     ap.add_argument("--no-ocr-check", action="store_true",
                      help="hybrid mode: skip the OCR of one sampled page that cross-checks a "
                           "PDF's text layer against what is actually printed on the page")
+    ap.add_argument("--ocr-check-confidence", type=float, default=OCR_CHECK_CONFIDENCE, metavar="N",
+                     help="that check compares only words Tesseract reads with this confidence, "
+                          "0 to 100 (default %(default)s)")
+    ap.add_argument("--ocr-check-share", type=float, default=OCR_CHECK_MIN_SHARE, metavar="SHARE",
+                     help="with a smaller share of such words the OCR cannot judge the page (wrong "
+                          "--lang, very poor scan) and the PDF's own text is kept (default %(default)s)")
     ap.add_argument("--no-page-markers", action="store_true",
                     help="native-text PDFs: output pdftotext's text without '--- Page N ---' "
                          "markers (the pre-1.1.0 behavior); OCR output always keeps them. "
@@ -2517,7 +2569,8 @@ def run(args, ap, input_resources):
                 keep, note = plan_native_pages(
                     pdf, native_pages(pdf, layout=args.layout), args.quality_threshold,
                     args.lang, run_tmp_root, crosscheck=not args.no_ocr_check, tesseract=tesseract,
-                    page_numbers=page_numbers,
+                    page_numbers=page_numbers, check_confidence=args.ocr_check_confidence,
+                    check_share=args.ocr_check_share,
                 )
                 print(f"[hybrid] {pdf.name}: {note}")
             ocr_pages = [p for p in page_numbers if p not in keep]

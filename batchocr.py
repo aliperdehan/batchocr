@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.10"
+BATCHOCR_VERSION = "1.3.11"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -180,6 +180,7 @@ import concurrent.futures as cf
 import csv
 import http.client
 import io
+import locale
 import math
 import os
 import posixpath
@@ -253,6 +254,20 @@ def find_tool(name: str) -> str | None:
     return None
 
 
+def run_text(command: list, **kwargs) -> subprocess.CompletedProcess:
+    """Run a program and capture its output as UTF-8 text. Without an explicit encoding Python decodes with the
+    system's code page (cp1251 on a Russian Windows), which garbles every non-ASCII character."""
+    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", **kwargs)
+
+
+def read_source(path: Path) -> str:
+    """Read a text file batchocr did not write: UTF-8, else the system's code page (older Windows files)."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return path.read_text(encoding=locale.getpreferredencoding(False), errors="replace")
+
+
 class Tee:
     """Write output to the terminal and, optionally, a log file."""
 
@@ -318,7 +333,7 @@ def check_image_tools(tesseract: str | None):
 
 def check_ocr_languages(lang: str, tesseract: str):
     """Tesseract returns nothing for a language pack it lacks; say so instead of writing empty files."""
-    result = subprocess.run([tesseract, "--list-langs"], capture_output=True, text=True)
+    result = run_text([tesseract, "--list-langs"])
     have = {l.strip() for l in result.stdout.splitlines()[1:]} if result.returncode == 0 else None
     if have is None:
         return
@@ -487,8 +502,8 @@ def stop_executor(executor, futures):
 
 
 def pdf_page_count(pdf_path: Path) -> int:
-    out = subprocess.run(
-        ["pdfinfo", str(pdf_path)], capture_output=True, text=True
+    out = run_text(
+        ["pdfinfo", str(pdf_path)]
     ).stdout
     m = re.search(r"Pages:\s*(\d+)", out)
     return int(m.group(1)) if m else 0
@@ -598,7 +613,7 @@ def native_pages(pdf_path: Path, layout: bool = False) -> list[str]:
             except Exception:
                 pass  # encrypted or broken for PyMuPDF; pdftotext may still cope
     cmd = ["pdftotext"] + (["-layout"] if layout else []) + [str(pdf_path), "-"]
-    out = subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout
+    out = run_text(cmd).stdout
     pages = out.split("\f")
     if pages and not pages[-1].strip():
         pages.pop()
@@ -663,10 +678,8 @@ def ocr_one_page(pdf_path: Path, page_num: int, dpi: int, lang: str, tmp_root: P
         imgs = sorted(td.glob("p*.png"))
         if not imgs:
             return ""
-        result = subprocess.run(
+        result = run_text(
             [tesseract or tesseract_program(), str(imgs[0]), "stdout", "-l", lang] + (["tsv"] if tsv else []),
-            capture_output=True,
-            text=True,
         )
         return result.stdout
     finally:
@@ -712,10 +725,8 @@ def assemble_pages(pdf_path: Path, texts: dict[int, str], page_markers: bool = T
 
 def ocr_image(image_path: Path, lang: str, tesseract: str) -> str:
     """OCR a single standalone image file directly (no rasterisation needed)."""
-    result = subprocess.run(
+    result = run_text(
         [tesseract, str(image_path), "stdout", "-l", lang],
-        capture_output=True,
-        text=True,
     )
     return result.stdout
 
@@ -742,18 +753,15 @@ def pandoc_extract(src_path: Path) -> str:
         if input_format:
             command.extend(["-f", input_format])
         command.extend(["-t", "plain"])
-        result = subprocess.run(
+        result = run_text(
             command,
-            capture_output=True,
-            text=True,
-            errors="replace",
         )
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout
     except FileNotFoundError:
         pass
     if src_path.suffix.lower() == ".rtf":
-        raw = src_path.read_text(errors="replace")
+        raw = read_source(src_path)
         text = re.sub(r"\\'[0-9a-fA-F]{2}", " ", raw)
         text = re.sub(r"\\[a-zA-Z]+\d* ?", "", text)
         text = re.sub(r"[{}]", "", text)
@@ -765,16 +773,13 @@ def calibre_extract(src_path: Path) -> str:
     """Extract readable text through Calibre's ebook-convert command."""
     with tempfile.TemporaryDirectory(prefix="batchocr-calibre-") as td:
         converted = Path(td) / "converted.txt"
-        result = subprocess.run(
+        result = run_text(
             ["ebook-convert", str(src_path), str(converted)],
-            capture_output=True,
-            text=True,
-            errors="replace",
         )
         if result.returncode != 0 or not converted.exists():
             detail = (result.stderr or result.stdout).strip()
             raise RuntimeError(detail or "ebook-convert produced no output")
-        return converted.read_text(errors="replace")
+        return read_source(converted)
 
 
 def book_extract(src_path: Path, force_engine: str | None = None) -> tuple[str, str]:
@@ -823,22 +828,19 @@ def libreoffice_extract(src_path: Path) -> str:
         out_dir.mkdir()
         profile_dir.mkdir()
         profile_uri = profile_dir.as_uri()
-        result = subprocess.run(
+        result = run_text(
             [
                 soffice,
                 f"-env:UserInstallation={profile_uri}",
-                "--headless", "--convert-to", "txt:Text",
+                "--headless", "--convert-to", "txt:Text (encoded):UTF8",  # the default is the system code page
                 "--outdir", str(out_dir), str(src_path),
             ],
-            capture_output=True,
-            text=True,
-            errors="replace",
         )
         converted = out_dir / f"{src_path.stem}.txt"
         if result.returncode != 0 or not converted.exists():
             detail = (result.stderr or result.stdout).strip()
             raise RuntimeError(detail or "soffice produced no text output")
-        return converted.read_text(errors="replace")
+        return converted.read_text(encoding="utf-8-sig", errors="replace")
 
 
 def is_office_lock_file(p: Path) -> bool:
@@ -896,13 +898,11 @@ def office_convert(source_path: Path, md_file: Path, pandoc_target: str,
     try:
         for target in targets:
             while True:
-                result = subprocess.run(
+                result = run_text(
                     [
                         "pandoc", str(pandoc_in), "-f", source_format, "-t", target,
                         f"--extract-media={media_root}", "-o", str(md_file), "--wrap=none",
                     ],
-                    capture_output=True,
-                    text=True,
                 )
                 if (result.returncode != 0 and bom_tmp is None and zipfile.is_zipfile(source_path)
                         and ("\\65279" in result.stderr or "Found content after root element" in result.stderr
@@ -942,10 +942,8 @@ def office_inline_ocr(md_file: Path, media_root: Path, out_dir: Path,
         try:
             if image.stat().st_size < 1024:
                 continue
-            result = subprocess.run(
+            result = run_text(
                 [tesseract, str(image), "stdout", "-l", langs, "--psm", "6"],
-                capture_output=True,
-                text=True,
                 timeout=30,
             )
             text = result.stdout.strip()
@@ -1580,8 +1578,7 @@ def run_ocrmypdf(pdf_path: Path, lang: str, tmp_root: Path,
             run = [number for _, number in group]
             spans.append(str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}")
         pages_arg = ["--pages", ",".join(spans)]
-    result = subprocess.run([exe, "--force-ocr", "-l", lang, *pages_arg, str(pdf_path), str(out)],
-                            capture_output=True, text=True, env=env)
+    result = run_text([exe, "--force-ocr", "-l", lang, *pages_arg, str(pdf_path), str(out)], env=env)
     if result.returncode != 0 or not out.exists():
         lines = (result.stderr or result.stdout).strip().splitlines()
         raise RuntimeError(f"ocrmypdf failed: {lines[-1] if lines else 'no output'}")
@@ -2232,7 +2229,7 @@ def run(args, ap, input_resources):
             out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
-                text = out_path.read_text(errors="replace")
+                text = out_path.read_text(encoding="utf-8", errors="replace")
                 method = "existing output"
                 label = out_path.name
             else:
@@ -2263,7 +2260,7 @@ def run(args, ap, input_resources):
             out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
-                text = out_path.read_text(errors="replace")
+                text = out_path.read_text(encoding="utf-8", errors="replace")
                 method = "existing output"
                 label = out_path.name
             else:
@@ -2294,7 +2291,7 @@ def run(args, ap, input_resources):
                 out_path = output_for(f, ".txt")
                 if should_skip(out_path):
                     print(f"[skip] {f.name} already has output")
-                    text = out_path.read_text(errors="replace")
+                    text = out_path.read_text(encoding="utf-8", errors="replace")
                     label = out_path.name
                 else:
                     try:
@@ -2315,7 +2312,7 @@ def run(args, ap, input_resources):
             out_path = output_for(f, ".md")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
-                text = out_path.read_text(errors="replace")
+                text = out_path.read_text(encoding="utf-8", errors="replace")
                 image_count = 0
                 label = out_path.name
             else:
@@ -2334,14 +2331,14 @@ def run(args, ap, input_resources):
                             f, Path(td) / f"{f.stem}.md", args.pandoc_to, False,
                             not args.no_office_ocr, args.lang, report_path, tesseract, md_mode, args.pptx_text_ratio,
                         )
-                        text = scratch_md.read_text(errors="replace")
+                        text = scratch_md.read_text(encoding="utf-8", errors="replace")
                     label = route_output(f, ".md", text)
                 else:
                     out_path, image_count = process_office(
                         f, out_path, args.pandoc_to, args.save_images,
                         not args.no_office_ocr, args.lang, report_path, tesseract, md_mode, args.pptx_text_ratio,
                     )
-                    text = out_path.read_text(errors="replace")
+                    text = out_path.read_text(encoding="utf-8", errors="replace")
                     label = out_path.name
                 print(f"[done, Office] {f.name} -> {label}"
                       f" ({len(text)} chars, {image_count} images OCR'd)"
@@ -2362,11 +2359,11 @@ def run(args, ap, input_resources):
                 out_path = output_for(f, ".md")
                 if should_skip(out_path):
                     print(f"[skip] {f.name} already has output")
-                    text = out_path.read_text(errors="replace")
+                    text = out_path.read_text(encoding="utf-8", errors="replace")
                     label = out_path.name
                 else:
                     import batchocr_txt
-                    source_text = remove_soft_hyphens(f.read_text(errors="replace"))
+                    source_text = remove_soft_hyphens(read_source(f))
                     result = batchocr_txt.convert(source_text, args.txt_structure)
                     text = result.markdown + ("" if args.no_provenance else f"\n{PROVENANCE_COMMENT}\n")
                     for reason in result.reasons:
@@ -2385,10 +2382,10 @@ def run(args, ap, input_resources):
             out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
-                text = out_path.read_text(errors="replace")
+                text = out_path.read_text(encoding="utf-8", errors="replace")
                 label = out_path.name
             else:
-                text = f.read_text(errors="replace") if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
+                text = read_source(f) if f.suffix.lower() in DIRECT_EXT else pandoc_extract(f)
                 label = route_output(f, ".txt", text)
                 print(f"[done] {f.name} -> {label} ({len(text)} chars)"
                       f" | time {format_duration(time.monotonic() - file_started)}")
@@ -2406,7 +2403,7 @@ def run(args, ap, input_resources):
             out_path = output_for(f, ".txt")
             if should_skip(out_path):
                 print(f"[skip] {f.name} already has output")
-                text = out_path.read_text(errors="replace")
+                text = out_path.read_text(encoding="utf-8", errors="replace")
                 label = out_path.name
             else:
                 text = ocr_image(f, args.lang, tesseract)

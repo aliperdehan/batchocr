@@ -2,6 +2,13 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## v1.3.11 — 2026-12-23
+
+- **Stop garbling non-ASCII text on Windows.** Output from Tesseract, Pandoc, Poppler and
+  the other programs, and text files, were decoded with the system code page, so Russian and
+  Kazakh came out as mojibake on a Russian Windows. Programs are now read as UTF-8; a source
+  file that is not valid UTF-8 is still read with the system code page.
+
 ## 1.3.10 — 2026-12-02
 
 - **Recover missing PowerPoint slide text.** When Pandoc returns too little text, short slides

@@ -21,40 +21,40 @@ Newest first. History before 1.1.0 was not tracked.
   Kazakh came out as mojibake on a Russian Windows. Programs are now read as UTF-8; a source
   file that is not valid UTF-8 is still read with the system code page.
 
-## 1.3.10 — 2026-12-02
+## v1.3.10 — 2026-12-02
 
 - **Recover missing PowerPoint slide text.** When Pandoc returns too little text, short slides
   are recovered from their XML with their notes. `--pptx-text-ratio` sets the letter ratio
   (default 0.5; 0 disables the fallback). The output log reports when recovery is used.
   A synthetic presentation tests slide order, notes and preservation of a complete slide.
 
-## 1.3.9 — 2026-12-02
+## v1.3.9 — 2026-12-02
 
 - **Continue a batch after a file fails.** Conversion failures no longer stop later files.
   The final stderr summary lists each failed file and its reason, and the exit status remains
   non-zero. A CLI test exercises two corrupt Office files followed by a valid document.
 
-## 1.3.8 — 2026-12-01
+## v1.3.8 — 2026-12-01
 
 - **Remove soft hyphens from Markdown.** Discretionary U+00AD marks survived conversion, and wrapped
   words could be split. Markdown removes the marks and joins words at the original soft wrap.
   CLI tests use PDF and text fixtures and verify that plain-text output still preserves U+00AD.
 
-## 1.3.7 — 2026-12-01
+## v1.3.7 — 2026-12-01
 
 - **Render a wrapped figure caption as one paragraph.** PDFs can store each caption line
   in a separate block. Markdown joins adjacent continuation blocks of the same size and
   renders the caption as prose between body paragraphs. The generated PDF test checks a
   three-line caption and the paragraph that follows it.
 
-## 1.3.6 — 2026-12-01
+## v1.3.6 — 2026-12-01
 
 - **Keep PDF figure captions in page order.** Captions stored after the body used to
   appear at the end of the page. Markdown places labelled figure captions using their text
   block coordinates, while keeping the body in its original reading order. A generated PDF
   test includes an image, a late-written caption and a second column.
 
-## 1.3.5 — 2026-12-01
+## v1.3.5 — 2026-12-01
 
 - **Accept HTTP and HTTPS document URLs.** Previously URLs were treated as local paths.
   Downloads are temporary and detected by content. The URL path supplies the output name,
@@ -63,14 +63,14 @@ Newest first. History before 1.1.0 was not tracked.
   timeout that defaults to 60 seconds. Tests cover validation, bounded streaming and
   redirects, plus loopback downloads and cleanup when binding is available.
 
-## 1.3.4 — 2026-12-01
+## v1.3.4 — 2026-12-01
 
 - **Read a document from stdin with `-`.** Inputs previously needed a filesystem path.
   PDF and Office ZIP signatures select the format, with plain text as the fallback. Use
   `--from FORMAT` to override detection. The result goes to stdout and diagnostics to stderr.
   CLI tests cover text, PDF, DOCX, PPTX, the override and invalid argument combinations.
 
-## 1.3.3 — 2026-12-01
+## v1.3.3 — 2026-12-01
 
 - **Protect folder outputs in both modes.** Both already scanned the top level and merged
   by default. With an output directory, same-stem documents could silently skip or replace
@@ -78,7 +78,7 @@ Newest first. History before 1.1.0 was not tracked.
   inputs before conversion. CLI tests cover both modes, non-recursive selection, the
   default merge, separate outputs and name collisions.
 
-## 1.3.2 — 2026-12-01
+## v1.3.2 — 2026-12-01
 
 - **Select PDF pages with `--pages SPEC`.** Text and Markdown previously processed the
   entire PDF unless preview was enabled. The option accepts 1-based numbers, inclusive
@@ -86,7 +86,7 @@ Newest first. History before 1.1.0 was not tracked.
   batch is validated before output is written. CLI tests cover both modes, selected image
   exports, out-of-range pages and non-PDF inputs.
 
-## 1.3.1 — 2026-12-01
+## v1.3.1 — 2026-12-01
 
 - **Choose a PDF image export folder with `--extract-images DIR`.** Previously
   `--export-images` always used `<output-stem>_assets/` next to the Markdown output. The
@@ -94,14 +94,14 @@ Newest first. History before 1.1.0 was not tracked.
   supplied when their folders agree. The CLI test checks custom and default folders,
   relative links and conflicting options.
 
-## 1.3.0 — 2026-12-01
+## v1.3.0 — 2026-12-01
 
 - **Select the Tesseract executable with `--tesseract-path FILE`.** Previously OCR always
   used the program on PATH. Relative filenames resolve from the current directory. An
   invalid executable exits with status 2. The CLI test checks language discovery, image
   OCR and invalid paths with a generated executable.
 
-## 1.2.6 — 2026-10-16
+## v1.2.6 — 2026-10-16
 
 - **Office lock files are skipped.** `~$name.docx` (the few bytes Word leaves while a
   document is open) is no document: it is ignored in a directory run and among explicit
@@ -115,7 +115,7 @@ Newest first. History before 1.1.0 was not tracked.
 - Known: a deck mended this way can still come out as empty slides (see CLAUDE.md, known
   gaps for Office files).
 
-## 1.2.5 — 2026-10-08
+## v1.2.5 — 2026-10-08
 
 - **Plain text to Markdown**: `batchocr notes.txt --to md` writes `notes.md` with headings
   (capitals, `1.2 Title`, underlines, `Chapter N`), bullet, numbered and lettered lists,
@@ -129,7 +129,7 @@ Newest first. History before 1.1.0 was not tracked.
   only, with the rule printed. A synthetic benchmark of typed documents keeps structure
   recall above 97% with under 2% invented.
 
-## 1.2.4 — 2026-10-07
+## v1.2.4 — 2026-10-07
 
 - Markdown output ends with `<!-- text extracted with batchocr vX.Y.Z -->`
   (version only, so reruns stay byte-identical). `--no-provenance` leaves it out.
@@ -139,21 +139,21 @@ Newest first. History before 1.1.0 was not tracked.
 - `--ocr ocrmypdf` now logs `[done, OCRmyPDF]` instead of `[done, native]`.
 - README: native text can differ slightly with and without PyMuPDF installed.
 
-## 1.2.3 — 2026-10-07
+## v1.2.3 — 2026-10-07
 
 - New `--keep-headers` (Markdown output): keep running headers, footers and
   page numbers instead of removing them. A repeated line at the top of every
   page can be content rather than a header (a form field label), and position
   plus repetition cannot always tell.
 
-## 1.2.2 — 2026-10-07
+## v1.2.2 — 2026-10-07
 
 - A directory run with `--to md` and no `-o` merges into `<dir>.md` (it was
   `<dir>.txt`).
 - README: the OCR language pack matters more than any other setting (Kazakh
   with `rus` vs `kaz+rus`).
 
-## 1.2.1 — 2026-10-07
+## v1.2.1 — 2026-10-07
 
 - **PDF to Markdown.** `--to md` (`-t md`) writes Markdown with headings,
   bold/italic, lists, tables, math and re-flowed, de-hyphenated paragraphs,
@@ -186,7 +186,7 @@ Newest first. History before 1.1.0 was not tracked.
 - `pyproject.toml`: installable with `pip install git+...@v1.2.1`; extra `md`
   installs PyMuPDF. The old `python3 batchocr.py` invocation is unchanged.
 
-## 1.2.0 — 2026-10-07
+## v1.2.0 — 2026-10-07
 
 - Native PDF text now comes out in reading order. `pdftotext -layout` kept
   visual rows, so left and right columns were interleaved line by line on
@@ -206,7 +206,7 @@ Newest first. History before 1.1.0 was not tracked.
 - Added `tests/` (`python3 -m unittest discover tests`). Fixtures are built
   at test time; tests needing PyMuPDF or Tesseract skip without them.
 
-## 1.1.1 — 2026-09-29
+## v1.1.1 — 2026-09-29
 
 - Fixed `--save-images` on PPTX/DOCX: images were extracted into a `media/`
   folder shared by every document in the output directory, so decks
@@ -214,7 +214,7 @@ Newest first. History before 1.1.0 was not tracked.
   documents' images. Each document now gets its own `<stem>_media/` folder,
   cleared before extraction.
 
-## 1.1.0 — 2026-09-27
+## v1.1.0 — 2026-09-27
 
 - Native-text PDFs (the `pdftotext` path) now get the same `--- Page N ---`
   markers as OCRed PDFs, instead of one unmarked block of text.

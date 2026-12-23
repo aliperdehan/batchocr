@@ -24,10 +24,13 @@ entry in the same commit, following the pattern pdfmd uses. History before
 old backup diffs alone is unreliable.
 
 **Which commit gets what (the author, 2026-12-14; the same rule in pdfmd, nulabreport and irspec):** a shipped change
-bumps the patch and adds its `## X.Y.Z` entry. A commit that changes only tests (or scripts under `tests/`) keeps
-`BATCHOCR_VERSION` and gets a LETTERED entry under the current version (`## 1.3.10a`, then `b`, `c`), with its
+bumps the patch and adds its `## vX.Y.Z` entry. A commit that changes only tests (or scripts under `tests/`) keeps
+`BATCHOCR_VERSION` and gets a LETTERED entry under the current version (`## v1.3.10a`, then `b`, `c`), with its
 "Pre-edit state" line. A documentation-only commit (README, TODO.md, docs, this file) gets no bump, no entry and no
 lettered entry.
+
+A version is written with a `v` in commit titles and changelog headings (the author, 2026-12-23): `v1.3.11: what changed`,
+`v1.3.11a: ...` for tests only; a commit without a version of its own names the file or area instead (`CLAUDE.md: ...`).
 
 **Releasing:** a release is the commit that bumps `BATCHOCR_VERSION` and adds its changelog entry, followed by an
 annotated tag `vX.Y.Z` on that commit, made at once (not weeks later), then `git push origin main vX.Y.Z`; a push needs the

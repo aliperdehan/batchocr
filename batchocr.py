@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.12"
+BATCHOCR_VERSION = "1.3.13"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -861,9 +861,9 @@ def repair_office_zip(src: Path, dst: Path) -> int:
                 new = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
                 if name.lower().endswith(".rels"):
                     # the part a .rels file describes lives one folder up from "_rels/": base = that folder
-                    base = os.path.dirname(os.path.dirname(name))
+                    base = posixpath.dirname(posixpath.dirname(name))  # zip names always use "/"
                     new = re.sub(rb'(Target=")/([^"]*)(")',
-                                 lambda m: m[1] + os.path.relpath(m[2].decode("utf8", "replace"), base or ".").encode() + m[3],
+                                 lambda m: m[1] + posixpath.relpath(m[2].decode("utf8", "replace"), base or ".").encode() + m[3],
                                  new)
                 if new != data:
                     data, fixed = new, fixed + 1

@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## v1.3.13 — 2026-12-23
+
+- **Repair PowerPoint and Word files on Windows.** The repair of absolute targets built names
+  inside the zip with the system's path separator, so on Windows they got backslashes and
+  Pandoc could not open the file.
+
 ## v1.3.12 — 2026-12-23
 
 - **Write UTF-8 to standard output and error.** Redirected on Windows they used the system

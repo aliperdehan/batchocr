@@ -1,5 +1,6 @@
 """Office files from odd generators: lock files are skipped, byte-order marks and absolute relationship targets are mended."""
 import sys
+import ntpath
 import tempfile
 import unittest
 import zipfile
@@ -42,6 +43,11 @@ class OfficeTests(unittest.TestCase):
     def test_lock_file_name(self):
         self.assertTrue(B.is_office_lock_file(Path("report/~$Lab 3.docx")))
         self.assertFalse(B.is_office_lock_file(Path("report/Lab 3.docx")))
+
+    def test_repair_uses_zip_separators_on_windows(self):
+        """Gives any system Windows' os.path, under which zip entry names once got backslashes."""
+        with patch.object(B.os, "path", ntpath):
+            self.test_repair_removes_bom_and_makes_targets_relative()
 
     def test_repair_removes_bom_and_makes_targets_relative(self):
         with tempfile.TemporaryDirectory() as td:

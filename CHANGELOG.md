@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## v1.3.13a — 2026-12-23
+
+- **Run the Windows separator test on every system.** It replaced `os.path` for the whole of
+  Python, so on macOS and Linux the test could not create its temporary folder and ended in an
+  error. Only batchocr's own `os` is replaced now. Tests only; the test still fails on 1.3.12.
+
 ## v1.3.13 — 2026-12-23
 
 - **Repair PowerPoint and Word files on Windows.** The repair of absolute targets built names

@@ -4,6 +4,7 @@ import ntpath
 import tempfile
 import unittest
 import zipfile
+from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 
@@ -45,8 +46,9 @@ class OfficeTests(unittest.TestCase):
         self.assertFalse(B.is_office_lock_file(Path("report/Lab 3.docx")))
 
     def test_repair_uses_zip_separators_on_windows(self):
-        """Gives any system Windows' os.path, under which zip entry names once got backslashes."""
-        with patch.object(B.os, "path", ntpath):
+        """Gives batchocr alone Windows' os.path, under which zip entry names once got backslashes. Patching os.path itself
+        reaches tempfile too, which then cannot make its folder on macOS or Linux."""
+        with patch.object(B, "os", SimpleNamespace(path=ntpath)):
             self.test_repair_removes_bom_and_makes_targets_relative()
 
     def test_repair_removes_bom_and_makes_targets_relative(self):

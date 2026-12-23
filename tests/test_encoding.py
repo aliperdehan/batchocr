@@ -1,5 +1,6 @@
 """Non-ASCII text must survive on systems whose default encoding is not UTF-8."""
 import ast
+import os
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,17 @@ class EncodingTests(unittest.TestCase):
             path = Path(td) / "a.txt"
             path.write_bytes(TEXT.encode("utf-8"))
             self.assertEqual(B.read_source(path), TEXT)
+
+    def test_standard_streams_are_utf8(self):
+        """PYTHONIOENCODING gives any system the narrow streams of a redirected Windows console."""
+        with tempfile.TemporaryDirectory() as td:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "batchocr.py"), "-", "--log", str(Path(td) / "a.log")],
+                input=TEXT.encode("utf-8"), capture_output=True, cwd=td,
+                env=dict(os.environ, PYTHONIOENCODING="ascii"),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode("utf-8"), TEXT)
 
 
 if __name__ == "__main__":

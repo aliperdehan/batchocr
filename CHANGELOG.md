@@ -2,6 +2,12 @@
 
 Newest first. History before 1.1.0 was not tracked.
 
+## v1.3.12 — 2026-12-23
+
+- **Write UTF-8 to standard output and error.** Redirected on Windows they used the system
+  code page, so `--stdout` and `-` failed on characters it lacks, such as `é` on a Russian
+  system.
+
 ## v1.3.11 — 2026-12-23
 
 - **Stop garbling non-ASCII text on Windows.** Output from Tesseract, Pandoc, Poppler and

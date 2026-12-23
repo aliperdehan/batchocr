@@ -165,7 +165,7 @@ Supplementary outputs:
   batchocr input.pdf -m
 """
 
-BATCHOCR_VERSION = "1.3.11"
+BATCHOCR_VERSION = "1.3.12"
 DEFAULT_MAX_DOWNLOAD_MB = 100
 DEFAULT_DOWNLOAD_TIMEOUT = 60
 BYTES_PER_MIB = 1024 * 1024
@@ -1716,7 +1716,16 @@ def download_url(url: str, target: Path, max_bytes: int, timeout: float) -> None
             raise ValueError(f"incomplete download ({received} of {expected} bytes)")
 
 
+def use_utf8_streams():
+    """Make our own standard streams UTF-8: redirected on Windows they take the system code page, which cannot
+    hold every character. The error handler of each stream is kept."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
+
+
 def main():
+    use_utf8_streams()
     ap = argparse.ArgumentParser(
         description="Batch force-OCR / extract text from a mixed folder of source documents."
     )
@@ -2195,7 +2204,7 @@ def run(args, ap, input_resources):
         sys.stdout = sys.stderr
     if args.quiet:
         # real --stdout text goes through sys.__stdout__; a --log file still records everything
-        quiet_out = open(os.devnull, "w")
+        quiet_out = open(os.devnull, "w", encoding="utf-8")
         sys.stdout = Tee(quiet_out, sys.stdout.logfile) if isinstance(sys.stdout, Tee) else quiet_out
 
     check_tools(

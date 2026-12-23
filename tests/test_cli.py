@@ -31,7 +31,7 @@ class CliFixture(unittest.TestCase):
         self.work = Path(scratch.name)
 
     def cli(self, *args, **kwargs):
-        return self.cli_bytes(*args, text=True, **kwargs)
+        return self.cli_bytes(*args, text=True, encoding="utf-8", **kwargs)
 
     def cli_bytes(self, *args, **kwargs):
         return subprocess.run(

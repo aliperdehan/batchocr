@@ -32,12 +32,16 @@ lettered entry.
 A version is written with a `v` in commit titles and changelog headings (the author, 2026-12-23): `v1.3.11: what changed`,
 `v1.3.11a: ...` for tests only; a commit without a version of its own names the file or area instead (`CLAUDE.md: ...`).
 
-**Releasing:** a release is the commit that bumps `BATCHOCR_VERSION` and adds its changelog entry, followed by an
-annotated tag `vX.Y.Z` on that commit, made at once (not weeks later), then `git push origin main vX.Y.Z`; a push needs the
-author's go. pdfmd installs batchocr from that tag (`BATCHOCR_TAG` in pdfmd's `lib/pdfmd_routing/__init__.py`), so the tag
-must be on GitHub before pdfmd raises its own; pdfmd then gets a commit of its own (the tag, the options it forwards,
-its docs). Open work is in `TODO.md`. A new minor (`1.N.0`) opens a line of work only when the author says; every later
-change in that line is a patch (+0.0.1), with its own entry.
+**Releasing:** a version is the commit that bumps `BATCHOCR_VERSION` and adds its changelog entry; `git push origin main`
+sends it, on the author's go. Only a version that pdfmd starts using gets a tag (the author, 2026-12-23): an annotated
+`vX.Y.Z` on that commit, pushed by name (`git push origin main vX.Y.Z`), never with `--tags`, which would bring deleted
+tags back from an old clone. pdfmd installs batchocr from that tag (`BATCHOCR_TAG` in pdfmd's
+`lib/pdfmd_routing/__init__.py`), so the tag must be on GitHub before pdfmd raises its own; pdfmd then gets a commit of
+its own (the tag, the options it forwards, its docs), and the install command in this README names the same tag. A tag
+that a published pdfmd uses is never deleted: v1.2.4, v1.2.6 and v1.3.8 so far.
+
+Open work is in `TODO.md`. A new minor (`1.N.0`) opens a line of work only when the author says; every later change in
+that line is a patch (+0.0.1), with its own entry.
 
 **Verify through the real command**, on real input files, not only
 synthetic snippets.

@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/aliperdehan/batchocr/main/docs/logo/batchocr.svg" width="96" alt="batchocr logo">
+
 # batchocr
 
 **Turn a folder of mixed documents into plain text in one command.** PDFs,
